@@ -16,7 +16,7 @@ This repo is FavoriteMusicPlayer (a BepInEx client plugin — the SPT 4.0.13 por
 ```
 src/                          source code (develop here)
   ├─ FavoriteMusicPlayer.csproj     SPT 4.0.13 target (GameDir=E:\ETF → dist\4.0.13\)
-  ├─ FavoriteMusicPlayer.4_1.csproj SPT 4.1.6 target (SPT41 define, GameDir=F:\EFT416 → dist\4.1.6\)
+  ├─ FavoriteMusicPlayer.4_1.csproj SPT 4.1.6-4.1.7 target (SPT41 define, GameDir=F:\EFT416 → dist\4.1.6\)
   ├─ Common.props                   shared build config (imported by both csproj — change shared settings here)
   ├─ Plugin.cs                plugin entry + jukebox + audio loading + duration limits + SPT version compat layer
   ├─ Patches/                 all Harmony patches (13)
@@ -32,7 +32,7 @@ README.md / README_EN.md       user-facing docs (CN/EN)
 ```powershell
 cd src
 dotnet build FavoriteMusicPlayer.csproj -c Release       # SPT 4.0.13 build
-dotnet build FavoriteMusicPlayer.4_1.csproj -c Release   # SPT 4.1.6 build
+dotnet build FavoriteMusicPlayer.4_1.csproj -c Release   # SPT 4.1.6-4.1.7 build
 ```
 
 - .NET SDK 8+ (10.0.402 on this machine); no Visual Studio needed; no NuGet dependencies (offline builds work)
@@ -41,11 +41,11 @@ dotnet build FavoriteMusicPlayer.4_1.csproj -c Release   # SPT 4.1.6 build
 - The `CS0618 isNetworkError/isHttpError deprecation` warnings are expected (correct behavior on the game's Unity runtime) — do NOT "fix" them to `uwr.result`
 - `ilspycmd` (dotnet global tool) is installed for decompiling game assemblies
 
-## SPT 4.1.6 Compatibility Layer (verified against 4.1.6 / base 0.16.9.5, 2026-10)
+## SPT 4.1.6-4.1.7 Compatibility Layer (verified against 4.1.6 / base 0.16.9.5, 2026-10)
 
 SPT 4.1 massively deobfuscated the client. Version differences live in the compatibility layer at the top of `Plugin.cs` (constants + wrapper methods) and the field injection in `MenuMusicPatch`; extend that region first when new differences appear:
 
-| 4.0.13 | 4.1.6 (SPT41 branch) | Where |
+| 4.0.13 | 4.1.6-4.1.7 (SPT41 branch) | Where |
 |---|---|---|
 | `GUISounds.method_3()` | `PlayMenuBackgroundMusic()` | MenuMusicPlayMethod constant |
 | `GUISounds.method_8()` | `StopAudioCallbackCoroutine()` | MenuMusicStopCoroutineMethod constant |

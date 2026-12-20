@@ -16,7 +16,7 @@
 ```
 src/                          源码（在此开发）
   ├─ FavoriteMusicPlayer.csproj     4.0.13 构建目标（GameDir=E:\ETF → dist\4.0.13\）
-  ├─ FavoriteMusicPlayer.4_1.csproj 4.1.6 构建目标（SPT41 常量，GameDir=F:\EFT416 → dist\4.1.6\）
+  ├─ FavoriteMusicPlayer.4_1.csproj 4.1.6-4.1.7 构建目标（SPT41 常量，GameDir=F:\EFT416 → dist\4.1.6\）
   ├─ Common.props                   公共构建配置（双 csproj 导入，勿在单侧 csproj 里改公共项）
   ├─ Plugin.cs                BepInEx 插件入口 + 点唱机 + 音频加载 + 时长限制 + SPT 版本兼容层
   ├─ Patches/                 全部 Harmony 补丁（13 个）
@@ -32,7 +32,7 @@ README.md / README_EN.md       面向用户的说明（中/英）
 ```powershell
 cd src
 dotnet build FavoriteMusicPlayer.csproj -c Release       # SPT 4.0.13 版
-dotnet build FavoriteMusicPlayer.4_1.csproj -c Release   # SPT 4.1.6 版
+dotnet build FavoriteMusicPlayer.4_1.csproj -c Release   # SPT 4.1.6-4.1.7 版
 ```
 
 - .NET SDK 8+（当前机器 10.0.402），无需 Visual Studio，无 NuGet 包依赖（离线可构建）
@@ -53,11 +53,11 @@ dotnet build FavoriteMusicPlayer.4_1.csproj -c Release   # SPT 4.1.6 版
 **音乐文件夹映射**（`Plugin.MapFolderNames`，大小写不敏感，未知 ID 回退默认歌单）：
 `bigmap→customs, factory4_day|night→factory, Interchange→interchange, laboratory→labs, Labyrinth→labyrinth, Lighthouse→lighthouse, RezervBase→reserve, Sandbox|Sandbox_high→ground_zero, Shoreline→shoreline, TarkovStreets→streets, Terminal→terminal, Woods→woods`
 
-## SPT 4.1.6 兼容层（2026-10 对 4.1.6 / 基座 0.16.9.5 核验）
+## SPT 4.1.6-4.1.7 兼容层（2026-10 对 4.1.6 / 基座 0.16.9.5 核验）
 
 4.1 做了大规模客户端反混淆，版本差异集中在 `Plugin.cs` 顶部的兼容层（常量 + 包装方法）与 `MenuMusicPatch` 的字段注入处，新增版本差异优先扩展该区域：
 
-| 4.0.13 | 4.1.6（SPT41 分支） | 位置 |
+| 4.0.13 | 4.1.6-4.1.7（SPT41 分支） | 位置 |
 |---|---|---|
 | `GUISounds.method_3()` | `PlayMenuBackgroundMusic()` | MenuMusicPlayMethod 常量 |
 | `GUISounds.method_8()` | `StopAudioCallbackCoroutine()` | MenuMusicStopCoroutineMethod 常量 |
