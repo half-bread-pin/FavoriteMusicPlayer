@@ -62,23 +62,26 @@ write_note "$DIST/Soundtrack/map_specific_soundtrack/customs" \
   '【海关 Customs 专属环境音乐】游戏内地图 ID: bigmap' \
   '[Customs map music] In-game Location ID: bigmap'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/factory" \
-  '【工厂 Factory 专属环境音乐】游戏内地图 ID: factory4_day / factory4_night' \
-  '[Factory map music] In-game Location ID: factory4_day / factory4_night'
+  '【工厂 Factory 专属环境音乐】游戏内地图 ID: factory4_day / factory4_night / factory_event' \
+  '[Factory map music] In-game Location ID: factory4_day / factory4_night / factory_event'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/ground_zero" \
-  '【街区中心 Ground Zero 专属环境音乐】游戏内地图 ID: Sandbox / Sandbox_high' \
-  '[Ground Zero map music] In-game Location ID: Sandbox / Sandbox_high'
+  '【街区中心 Ground Zero 专属环境音乐】游戏内地图 ID: Sandbox / Sandbox_high / Sandbox_start' \
+  '[Ground Zero map music] In-game Location ID: Sandbox / Sandbox_high / Sandbox_start'
+write_note "$DIST/Soundtrack/map_specific_soundtrack/icebreaker" \
+  '【破冰船 Icebreaker 专属环境音乐】游戏内地图 ID: Icebreaker' \
+  '[Icebreaker map music] In-game Location ID: Icebreaker'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/interchange" \
   '【立交桥 Interchange 专属环境音乐】游戏内地图 ID: Interchange' \
   '[Interchange map music] In-game Location ID: Interchange'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/labs" \
-  '【实验室 The Lab 专属环境音乐】游戏内地图 ID: laboratory' \
-  '[The Lab map music] In-game Location ID: laboratory'
+  '【实验室 The Lab 专属环境音乐】游戏内地图 ID: laboratory / laboratory_dark / laboratory_event' \
+  '[The Lab map music] In-game Location ID: laboratory / laboratory_dark / laboratory_event'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/labyrinth" \
   '【迷宫 Labyrinth 专属环境音乐】游戏内地图 ID: Labyrinth' \
   '[Labyrinth map music] In-game Location ID: Labyrinth'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/lighthouse" \
-  '【灯塔 Lighthouse 专属环境音乐】游戏内地图 ID: Lighthouse' \
-  '[Lighthouse map music] In-game Location ID: Lighthouse'
+  '【灯塔 Lighthouse 专属环境音乐】游戏内地图 ID: Lighthouse / Lighthouse2' \
+  '[Lighthouse map music] In-game Location ID: Lighthouse / Lighthouse2'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/reserve" \
   '【储备站 Reserve 专属环境音乐】游戏内地图 ID: RezervBase' \
   '[Reserve map music] In-game Location ID: RezervBase'
@@ -89,8 +92,8 @@ write_note "$DIST/Soundtrack/map_specific_soundtrack/streets" \
   '【街区 Streets of Tarkov 专属环境音乐】游戏内地图 ID: TarkovStreets' \
   '[Streets of Tarkov map music] In-game Location ID: TarkovStreets'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/terminal" \
-  '【终点站 Terminal 专属环境音乐】游戏内地图 ID: Terminal' \
-  '[Terminal map music] In-game Location ID: Terminal'
+  '【终点站 Terminal 专属环境音乐】游戏内地图 ID: Terminal / Terminal_ui' \
+  '[Terminal map music] In-game Location ID: Terminal / Terminal_ui'
 write_note "$DIST/Soundtrack/map_specific_soundtrack/woods" \
   '【森林 Woods 专属环境音乐】游戏内地图 ID: Woods' \
   '[Woods map music] In-game Location ID: Woods'

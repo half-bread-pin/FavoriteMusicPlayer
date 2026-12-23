@@ -198,16 +198,23 @@ namespace FavoriteMusicPlayer
                 ["bigmap"] = "customs",
                 ["factory4_day"] = "factory",
                 ["factory4_night"] = "factory",
+                ["factory_event"] = "factory",
+                ["Icebreaker"] = "icebreaker",
                 ["Interchange"] = "interchange",
                 ["laboratory"] = "labs",
+                ["laboratory_dark"] = "labs",
+                ["laboratory_event"] = "labs",
                 ["Labyrinth"] = "labyrinth",
                 ["Lighthouse"] = "lighthouse",
+                ["Lighthouse2"] = "lighthouse",
                 ["RezervBase"] = "reserve",
                 ["Sandbox"] = "ground_zero",
                 ["Sandbox_high"] = "ground_zero",
+                ["Sandbox_start"] = "ground_zero",
                 ["Shoreline"] = "shoreline",
                 ["TarkovStreets"] = "streets",
                 ["Terminal"] = "terminal",
+                ["Terminal_ui"] = "terminal",
                 ["Woods"] = "woods"
             };
 

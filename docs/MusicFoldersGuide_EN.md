@@ -32,16 +32,17 @@ Sub-folders of `Soundtrack\map_specific_soundtrack\` and their maps:
 | Folder | Map | In-game Location ID |
 |---|---|---|
 | `customs` | Customs | `bigmap` |
-| `factory` | Factory | `factory4_day` / `factory4_night` |
-| `ground_zero` | Ground Zero | `Sandbox` / `Sandbox_high` |
+| `factory` | Factory | `factory4_day` / `factory4_night` / `factory_event` |
+| `ground_zero` | Ground Zero | `Sandbox` / `Sandbox_high` / `Sandbox_start` |
+| `icebreaker` | Icebreaker | `Icebreaker` |
 | `interchange` | Interchange | `Interchange` |
-| `labs` | The Lab | `laboratory` |
+| `labs` | The Lab | `laboratory` / `laboratory_dark` / `laboratory_event` |
 | `labyrinth` | Labyrinth | `Labyrinth` |
-| `lighthouse` | Lighthouse | `Lighthouse` |
+| `lighthouse` | Lighthouse | `Lighthouse` / `Lighthouse2` |
 | `reserve` | Reserve | `RezervBase` |
 | `shoreline` | Shoreline | `Shoreline` |
 | `streets` | Streets of Tarkov | `TarkovStreets` |
-| `terminal` | Terminal | `Terminal` |
+| `terminal` | Terminal | `Terminal` / `Terminal_ui` |
 | `woods` | Woods | `Woods` |
 
 > Lookup is case-insensitive; unrecognized map IDs fall back to the default playlist (with a log warning). The hideout is not part of the per-map system — it has its own "Hideout Music" mechanism (next section).

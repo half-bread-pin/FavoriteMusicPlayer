@@ -15,7 +15,7 @@ BepInEx 客户端插件（非服务器 mod），把游戏里的各类音乐/音�
 |---|---|
 | 主菜单音乐 | 主菜单循环播放 |
 | 藏身处音乐 | 进藏身处播放：主菜单歌单（进入时暂停、加载完成后从暂停处续播），或 HideoutMusic 独立歌单随机播放（退出时停靠、再次进入从暂停处续播）；音量/歌单长度可设 |
-| 局内环境音乐 | 进图随机组成歌单；支持全图通用 + 14 张地图各自专属 |
+| 局内环境音乐 | 进图随机组成歌单；支持全图通用 + 13 张地图各自专属（含 5.0 新增 Icebreaker） |
 | 出生音乐 | 每局出生随机一首（懒加载，只加载选中的那首） |
 | 战斗音乐 | 开枪/被击中/近距枪声/手雷爆炸触发，自动淡入淡出 |
 | 死亡/撤离音乐 | 结算界面音乐 |
@@ -65,9 +65,10 @@ FavoriteMusicPlayer\
 │   ├── spawn_music\                 ← 出生音乐
 │   └── map_specific_soundtrack\     ← 地图专属环境音乐
 │       ├── customs\ 海关    ├── factory\ 工厂   ├── ground_zero\ 街区中心
-│       ├── interchange\ 立交桥 ├── labs\ 实验室  ├── labyrinth\ 迷宫
-│       ├── lighthouse\ 灯塔  ├── reserve\ 储备站 ├── shoreline\ 海岸线
-│       ├── streets\ 街区    ├── terminal\ 终点站 └── woods\ 森林
+│       ├── icebreaker\ 破冰船 ├── interchange\ 立交桥 ├── labs\ 实验室
+│       ├── labyrinth\ 迷宫  ├── lighthouse\ 灯塔  ├── reserve\ 储备站
+│       ├── shoreline\ 海岸线 ├── streets\ 街区   ├── terminal\ 终点站
+│       └── woods\ 森林
 ├── DeathMusic\                      ← 死亡结算音乐
 ├── ExtractMusic\                    ← 撤离成功结算音乐
 ├── HideoutMusic\                    ← 藏身处音乐（藏身处歌单来源时使用）

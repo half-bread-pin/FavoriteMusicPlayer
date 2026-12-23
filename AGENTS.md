@@ -61,7 +61,7 @@ dotnet build FavoriteMusicPlayer.csproj -c Release       # SPT 5.0.0 → dist\5.
 - 白名单 `Plugin.AudioExtensions`：`.wav` `.ogg` `.mp2` `.mp3` `.aiff`（4.x 的 `.s3m/.it/.mod/.xm/.xma/.vag` 不再加载；`.flac` 不支持）
 - `Plugin.PlayMenuMusic()` = `GUISounds.PlayNextMenuTrack()`（由 `MenuMusicPatch` prefix 接管）
 - **音乐文件夹映射**（`Plugin.MapFolderNames`，大小写不敏感，未知 ID 回退默认歌单）：
-  `bigmap→customs, factory4_day|night→factory, Interchange→interchange, laboratory→labs, Labyrinth→labyrinth, Lighthouse→lighthouse, RezervBase→reserve, Sandbox|Sandbox_high→ground_zero, Shoreline→shoreline, TarkovStreets→streets, Terminal→terminal, Woods→woods`
+  `bigmap→customs, factory4_day|factory4_night|factory_event→factory, Icebreaker→icebreaker, Interchange→interchange, laboratory|laboratory_dark|laboratory_event→labs, Labyrinth→labyrinth, Lighthouse|Lighthouse2→lighthouse, RezervBase→reserve, Sandbox|Sandbox_high|Sandbox_start→ground_zero, Shoreline→shoreline, TarkovStreets→streets, Terminal|Terminal_ui→terminal, Woods→woods`
 
 **MusicPlayerBehaviour.cs**（MonoBehaviour，`public MusicPlayerBehaviour(IntPtr pointer) : base(pointer)`）
 - `Update()`：`Scheduler.Tick()` → 藏身处检测（公式见藏身处章节）→ 进出边沿 → `MenuMusicJukebox.MenuMusicControls()` → 分支：藏身处（`UpdateHideoutMusic`）/ `!InRaid`（菜单：重载菜单歌单与 UI 音效、重置 raid 状态、`ProcessDucks`）/ raid（懒建 3 个自建 AudioSource：`gameObject.AddComponent<AudioSource>()`；`PrepareRaidAudioClips`；`CombatMusic` 淡入淡出 lerp；`VolumeSetter` 室内 × 耳机倍率，耳机每帧读取装备槽位/头盔内耳机判断；`PlaySpawnMusic` / `ProcessSpawnFade`；点唱机；`ProcessDucks`）

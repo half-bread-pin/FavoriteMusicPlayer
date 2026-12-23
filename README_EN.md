@@ -15,7 +15,7 @@ A BepInEx client plugin (not a server mod) that replaces the game's music and UI
 |---|---|
 | Main menu music | Loops in the main menu |
 | Hideout music | Plays inside the hideout: the main menu playlist (paused on entry, resumes from the pause point after loading), or a separate random HideoutMusic playlist (parked on exit, resumes from the pause point on re-entry); volume and playlist length configurable |
-| Ambient soundtrack | Random playlist per raid; global pool + per-map folders for 14 maps |
+| Ambient soundtrack | Random playlist per raid; global pool + per-map folders for 13 maps (including the new SPT 5.0 Icebreaker map) |
 | Spawn music | One random track per raid (lazy-loaded) |
 | Combat music | Triggered by firing / being hit / nearby shots / explosions, with fade in/out |
 | Death / Extract music | Results screen music |
@@ -64,8 +64,8 @@ FavoriteMusicPlayer\
 │   ├── combat_music\                ← combat music
 │   ├── spawn_music\                 ← spawn music
 │   └── map_specific_soundtrack\     ← per-map ambient music
-│       ├── customs, factory, ground_zero, interchange, labs, labyrinth,
-│       ├── lighthouse, reserve, shoreline, streets, terminal, woods
+│       ├── customs, factory, ground_zero, icebreaker, interchange, labs,
+│       ├── labyrinth, lighthouse, reserve, shoreline, streets, terminal, woods
 ├── DeathMusic\                      ← death results music
 ├── ExtractMusic\                    ← successful extraction music
 ├── HideoutMusic\                    ← hideout music (used by the Hideout Playlist source)
