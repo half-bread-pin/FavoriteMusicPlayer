@@ -1,31 +1,53 @@
+using System;
 using System.Linq;
 using Comfort.Common;
 using EFT;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 
 namespace FavoriteMusicPlayer.Patches
 {
-    // The following patches each represent a different trigger for the combat state,
-    // but they can never decrease the value of the combat timer.
+    // 每个补丁对应一种战斗状态触发源；任何触发只会延长 combatTimer，不会缩短。
     public class ShotAtPatch : ModulePatch
     {
+        // 5.0 中 BodyPartCollider 位于全局命名空间；用其原生类指针做精确类型比较，
+        // 避免托管包装对象按声明基类缓存时 GetType() 失真。
+        private static readonly IntPtr BodyPartColliderClass =
+            Il2CppInterop.Runtime.IL2CPP.GetIl2CppClass("Assembly-CSharp.dll", "", "BodyPartCollider");
+
         protected override MethodBase GetTargetMethod()
         {
-            var method = AccessTools.Method(typeof(FlyingBulletSoundPlayer), Plugin.BulletWhizCoroutineMethod);
+            var method = AccessTools.Method(typeof(FlyingBulletSoundPlayer), "PlaySound",
+                new[] { typeof(EFT.Ballistics.Shot), typeof(Vector3), typeof(Vector3) });
             if (method == null)
             {
-                Plugin.LogSource.LogError("ShotAtPatch: 找不到子弹掠过音协程（" + Plugin.BulletWhizCoroutineMethod + "），被击中音效战斗触发补丁未生效");
+                Plugin.LogSource.LogError("ShotAtPatch: 找不到 FlyingBulletSoundPlayer.PlaySound，被击中音效战斗触发补丁未生效");
             }
             return method;
         }
 
+        // PlaySound 对超出 _minMaxRadius.y 的远处枪声提前返回，且子弹命中玩家身体部位碰撞体时
+        // 也直接 InsertId 后返回、不启动掠过声协程；Postfix 仍会执行，因此镜像这两处提前返回条件，
+        // 只让实际进入掠过播放流程的枪声触发战斗。
         [PatchPostfix]
-        private static void Postfix()
+        private static void Postfix(FlyingBulletSoundPlayer __instance, Vector3 normal, EFT.Ballistics.Shot shot)
         {
+            if (__instance == null || normal.magnitude > __instance._minMaxRadius.y)
+            {
+                return;
+            }
+            if (shot != null)
+            {
+                EFT.Ballistics.BallisticCollider hit = shot.HittedBallisticCollider;
+                // 与原生一致按精确运行时类比较（不是 is/TryCast）：仅 BodyPartCollider 命中会跳过协程。
+                if (hit != null && hit.ObjectClass == BodyPartColliderClass)
+                {
+                    return;
+                }
+            }
             if (Plugin.combatTimer < Plugin.CombatAttackedEntryTime.Value)
             {
                 Plugin.combatTimer = Plugin.CombatAttackedEntryTime.Value;
@@ -74,32 +96,36 @@ namespace FavoriteMusicPlayer.Patches
         }
     }
 
+    // 受击触发：所有经过 ActiveHealthController.ApplyDamage 的伤害（含环境/流血等 DoT）都经过此入口，
+    // 按伤害类型过滤后延长战斗计时。
     public class DamageTakenPatch : ModulePatch
     {
-        private static List<string> damageTypeList = new List<string>()
+        // 爆炸破片（GrenadeFragment）与温压爆炸（ThermobaricExplosion）同样视为爆炸命中。
+        private static readonly List<string> damageTypeList = new List<string>()
         {
-            "Explosion", "Blunt", "Sniper", "Bullet", "Melee", "Landmine"
+            "Explosion", "Blunt", "Sniper", "Bullet", "Melee", "Landmine", "GrenadeFragment", "ThermobaricExplosion"
         };
 
         protected override MethodBase GetTargetMethod()
         {
-            var method = AccessTools.Method(typeof(Player), nameof(Player.ReceiveDamage));
+            var method = AccessTools.Method(typeof(EFT.HealthSystem.ActiveHealthController), "ApplyDamage",
+                new[] { typeof(EBodyPart), typeof(float), typeof(EFT.Ballistics.DamageInfo) });
             if (method == null)
             {
-                Plugin.LogSource.LogError("DamageTakenPatch: 找不到 Player.ReceiveDamage，受击战斗触发补丁未生效");
+                Plugin.LogSource.LogError("DamageTakenPatch: 找不到 ActiveHealthController.ApplyDamage，受击战斗触发补丁未生效");
             }
             return method;
         }
 
         [PatchPrefix]
-        private static bool Prefix(Player __instance, EDamageType type)
+        private static void Prefix(EFT.HealthSystem.ActiveHealthController __instance, EFT.Ballistics.DamageInfo damageInfo)
         {
             Player player = Singleton<GameWorld>.Instance?.MainPlayer;
-            if (player == null || __instance != player)
+            if (player == null || __instance.Player != player)
             {
-                return true;
+                return;
             }
-            if (damageTypeList.Contains(type.ToString()))
+            if (damageTypeList.Contains(damageInfo.DamageType.ToString()))
             {
                 if (Plugin.combatTimer < Plugin.CombatHitEntryTime.Value)
                 {
@@ -111,7 +137,6 @@ namespace FavoriteMusicPlayer.Patches
                     Plugin.LogSource.LogInfo("Player hit");
                 }
             }
-            return true;
         }
     }
 
@@ -161,9 +186,9 @@ namespace FavoriteMusicPlayer.Patches
     {
         protected override MethodBase GetTargetMethod()
         {
-            // 4.1.x 的 Grenade 额外有一个同名无参实例方法 Explosion()（内部再调静态版），
-            // 按名查找会拿到第一个匹配（无参的那个），导致 Prefix 的 grenadePosition 绑定失败。
-            // 两个版本里真正带 Vector3 参数的目标都是 static，故按 IsStatic 挑选。
+            // Grenade 同时有同名无参实例方法 Explosion()（内部调用静态版）；
+            // 按名查找会先匹配无参版本导致 Prefix 的 grenadePosition 绑定失败，
+            // 因此按 IsStatic 选取带 Vector3 参数的静态重载。
             var method = typeof(Grenade).GetMethods()
                 .FirstOrDefault(m => m.Name == nameof(Grenade.Explosion) && m.IsStatic);
             if (method == null)

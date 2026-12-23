@@ -1,13 +1,8 @@
-<!-- SPT 4.0.13（基座 0.16.9.0）构建目标 -->
+<!-- SPT 5.0.0（EFT 1.3.5.1.48982，IL2CPP / BepInXDX 6 / .NET 10）构建目标 -->
 <Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
-    <GameDir Condition="'$(GameDir)' == ''">E:\ETF</GameDir>
-    <DistLine>4.0.13</DistLine>
-    <BaseIntermediateOutputPath>obj\4013\</BaseIntermediateOutputPath>
-    <OutputPath>bin\4013\</OutputPath>
+    <GameDir Condition="'$(GameDir)' == ''">E:\ETF_5</GameDir>
+    <DistLine>5.0.0</DistLine>
   </PropertyGroup>
-
   <Import Project="Common.props" />
-
 </Project>

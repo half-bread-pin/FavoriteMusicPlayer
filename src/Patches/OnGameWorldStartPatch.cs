@@ -1,12 +1,10 @@
 using System.Reflection;
 using EFT;
-using SPT.Reflection.Patching;
-#if DEBUG
-using FavoriteMusicPlayer.Utils;
-#endif
+using SPTushonka.Reflection.Patching;
 
 namespace FavoriteMusicPlayer.Patches
 {
+    // 进图（raid 世界开始）时置 InRaid = true。
     public class OnGameWorldStartPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
@@ -22,12 +20,15 @@ namespace FavoriteMusicPlayer.Patches
         }
 
         [PatchPostfix]
-        static void PostFix()
+        static void Postfix(GameWorld __instance)
         {
-#if DEBUG
-            OverlayDebug.Instance.Enable();
-#endif
+            // 非藏身处世界开始时清除可能残留的藏身处界面标记（藏身处加载中止/切换场景时兜底）。
+            if (__instance != null && __instance.LocationId != "hideout")
+            {
+                Plugin.HideoutShown = false;
+            }
             Plugin.InRaid = true;
+            RaidEndMusicPatch.OnNewRaidStarted();
         }
     }
 }

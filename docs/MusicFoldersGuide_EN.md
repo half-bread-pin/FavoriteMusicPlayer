@@ -1,6 +1,6 @@
 # Music Folder Guide (Which Folder Plays Which Music)
 
-All music lives under `BepInEx\plugins\FavoriteMusicPlayer\` in your game folder. Just drop audio files into the matching folder — **no configuration needed**. Each folder accepts any number of files; the mod picks randomly.
+All music lives under `BepInEx\plugins\FavoriteMusicPlayer\` in your game folder (e.g. `E:\ETF_5\BepInEx\plugins\FavoriteMusicPlayer\`). Just drop audio files into the matching folder — **no configuration needed**. Each folder accepts any number of files; the mod picks randomly.
 
 ## Master Table
 
@@ -12,16 +12,18 @@ All music lives under `BepInEx\plugins\FavoriteMusicPlayer\` in your game folder
 | `Soundtrack\map_specific_soundtrack\<map>\` | Per-map ambient music | Only participates on that map, per the playlist-source setting |
 | `Soundtrack\combat_music\` | Combat music | Loops while in combat, fades out after; a random track each combat |
 | `Soundtrack\spawn_music\` | Spawn music | One random track per raid (lazy-loaded) |
-| `DeathMusic\` | Death music | Results screen on death (game's `ArenaLose` slot) |
-| `ExtractMusic\` | Extraction music | Results screen on successful extraction (game's `ArenaWin` slot) |
+| `DeathMusic\` | Death results music (background/results music) | Plays on the death results screen, replacing the game's `ArenaLose` slot (`PlayEndGameSound`); independent of `UISounds\DeathSting\`. Duration-limit countdown starts when the results screen is actually shown |
+| `ExtractMusic\` | Extraction results music | Plays on the successful extraction results screen (game's `ArenaWin` slot); duration-limit countdown starts when the results screen is actually shown |
 | `UISounds\QuestCompleted\` | Quest completed sound | Quest completion popup |
 | `UISounds\QuestFailed\` | Quest failed sound | Quest failure popup |
 | `UISounds\QuestFinished\` | Quest fully finished sound | Whole quest finished |
 | `UISounds\QuestStarted\` | Quest accepted sound | Accepting a quest |
 | `UISounds\QuestSubtaskComplete\` | Subtask complete sound | Quest objective done. **Note: completing the last objective of a quest fires this AND the "quest completed" sound (two independent events)** |
-| `UISounds\DeathSting\` | Death sting | Short sting at death |
+| `UISounds\DeathSting\` | Death sting | Short sting fired when the death results screen appears, replacing `EUISoundType.PlayerIsDead` (5.0 calls `PlayUISound(PlayerIsDead)` when the results screen is shown); independent of `DeathMusic\`; leave the folder empty to keep the vanilla sting |
 | `UISounds\ErrorSound\` | Error sound | Error popups |
 | `UISounds\TradeSound\` | Trade sound | Trade / purchase complete |
+
+> SPT 5.0 expanded the UI sound types (new main-quest, season, passcode, shop and generic-popup slots); the mod still replaces only the 8 sounds above — other slots use the vanilla sounds.
 
 ## Per-Map Folders
 
@@ -101,14 +103,16 @@ Shared between the menu, in-raid ambient music and hideout music (numpad default
 Three optional max play times (seconds), **0 = unlimited** (default):
 
 - **Spawn music**: fades out and stops at the limit; ambient music starts earlier as a result
-- **Death / Extract music**: same, on the results screen
+- **Death / Extract music**: fades out and stops at the limit on the results screen; the countdown starts when the death/extract results screen is **actually displayed** (it does not run during the preceding black transition)
 - **UI sounds**: one limit for all 8 sounds; changes apply immediately to subsequently triggered sounds
 
 This is implemented as playback-time control (fade + stop the source at the deadline); files on disk are never modified. Menu, ambient and combat music are not subject to duration limits.
 
-> Technical note: load-time audio trimming was attempted, but this game's custom engine (Unity 2022.3.43) cannot produce usable AudioClips programmatically, so timed fade-out is used instead.
+> Technical note: the SPT 5.0 game build ships without Unity's audio loading module, so the mod decodes audio in managed code and creates AudioClips via `AudioClip.Create/SetData`; duration limits are still playback-time timed fade-outs and never modify audio files. Runtime-created AudioClips can become invalid after scene switches / audio engine resets, so the mod validates audio data and falls back to vanilla sounds or reloads playlists when invalid; resuming a paused menu track on leaving the hideout or on user unpause also validates the clip first and reloads the playlist when invalid. Created clips set `DontUnloadUnusedAsset`, which only prevents `Resources.UnloadUnusedAssets` from unloading them and does not guard against audio engine resets. One-shot death/extract music and UI sounds (via `PlayOneShot`) are not destroyed while playing: retired clips are released only after playback ends.
 
 ## Formats & Tips
 
-- Supported extensions: `.wav` `.ogg` `.mp3` (recommended) `.mp2` `.aiff` `.s3m` `.it` `.mod` `.xm`
+- Supported extensions: `.wav` `.ogg` `.mp2` `.mp3` `.aiff`
+- The SPT 5.0 game build removed Unity's audio loading module; audio is decoded in pure managed code by the mod (own WAV/AIFF parsers, NVorbis for OGG, NLayer for MP2/MP3) and turned into AudioClips. The 4.x `.s3m` `.it` `.mod` `.xm` `.xma` `.vag` formats are no longer loaded
+- `.ogg` or `.mp3` are recommended (small files); use `.wav` for best quality; `.flac` is not supported — convert to ogg/mp3
 - Avoid exotic formats; loudness differs between sources — normalize your tracks beforehand for a consistent experience

@@ -1,12 +1,10 @@
 using System.Reflection;
 using EFT;
-using SPT.Reflection.Patching;
-#if DEBUG
-using FavoriteMusicPlayer.Utils;
-#endif
+using SPTushonka.Reflection.Patching;
 
 namespace FavoriteMusicPlayer.Patches
 {
+    // 出图（raid 世界销毁）时置 InRaid = false。
     public class OnGameWorldDisposePatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
@@ -24,10 +22,13 @@ namespace FavoriteMusicPlayer.Patches
         [PatchPrefix]
         static void Prefix()
         {
-#if DEBUG
-            OverlayDebug.Instance.Disable();
-#endif
+            bool wasInRaid = Plugin.InRaid;
             Plugin.InRaid = false;
+            if (wasInRaid)
+            {
+                // Leaving the raid: stop and reset all raid playback state before the results/menu screen.
+                MusicPlayerBehaviour.OnRaidWorldDisposed();
+            }
         }
     }
 }

@@ -1,22 +1,45 @@
 #!/bin/bash
-# 为 dist/4.0.13 和 dist/4.1.6 两条版本线各生成完整音乐文件夹树，每个文件夹放一个双语 aboutThisFolder.txt
+# 为 dist/<版本线>（SPT 5.0）生成完整音乐文件夹树，每个文件夹放一个双语 aboutThisFolder.txt
+# 版本线默认从 src/FavoriteMusicPlayer.csproj 的 <DistLine> 读取（其次 Common.props 的 <Version>），
+# 也可用第一个参数或环境变量 DIST_VERSION 覆盖。
 set -e
-DIST_ROOT="$(cd "$(dirname "$0")/.." && pwd)/dist"
-for VER in "4.0.13" "4.1.6"; do
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+CSPROJ="$REPO_ROOT/src/FavoriteMusicPlayer.csproj"
+PROPS="$REPO_ROOT/src/Common.props"
+DEFAULT_VERSION="5.0.0"
+
+read_version() {
+  local v=""
+  if [ -f "$CSPROJ" ]; then
+    v="$(sed -n 's:.*<DistLine>\([^<]*\)</DistLine>.*:\1:p' "$CSPROJ" | head -n 1 | tr -d '\r[:space:]')"
+  fi
+  if [ -z "$v" ] && [ -f "$PROPS" ]; then
+    v="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' "$PROPS" | head -n 1 | tr -d '\r[:space:]')"
+  fi
+  if [ -z "$v" ]; then
+    v="$DEFAULT_VERSION"
+  fi
+  printf '%s\n' "$v"
+}
+
+VERSION="${1:-${DIST_VERSION:-$(read_version)}}"
+DIST_ROOT="$REPO_ROOT/dist"
+for VER in "$VERSION"; do
 DIST="$DIST_ROOT/$VER/BepInEx/plugins/FavoriteMusicPlayer"
 mkdir -p "$DIST"
 
 write_note() {
   local dir="$1"; local zh="$2"; local en="$3"
   mkdir -p "$dir"
-  cat > "$dir/aboutThisFolder.txt" <<EOF
-[中文] $zh
-
-[English] $en
-
-支持的音频格式 / Supported formats: .wav .ogg .mp3 .mp2 .aiff .s3m .it .mod .xm
-本说明文件不会被当作音乐加载 / This note file is ignored by the mod.
-EOF
+  printf '%s\n' \
+    "[中文] $zh" \
+    "" \
+    "[English] $en" \
+    "" \
+    "支持的音频格式 / Supported formats: .wav .ogg .mp2 .mp3 .aiff" \
+    "本说明文件不会被当作音乐加载 / This note file is ignored by the mod." \
+    > "$dir/aboutThisFolder.txt"
 }
 
 write_note "$DIST/CustomMenuMusic/sounds" \
@@ -81,8 +104,8 @@ write_note "$DIST/ExtractMusic" \
   '[Extraction music] Results-screen music on a successful extraction (the game ArenaWin sound slot).'
 
 write_note "$DIST/HideoutMusic" \
-  '【藏身处音乐】进入藏身处时播放（"6. 藏身处音乐设置"中来源选"藏身处歌单"时使用；选"主菜单歌单"时不读本文件夹，主菜单音乐会在藏身处继续播放）。每次进入藏身处随机组成歌单，音量默认 0=关闭，需在设置里调大。' \
-  '[Hideout music] Plays inside the hideout (used when the "6. Hideout Music Settings" source is Hideout Playlist; with the Menu Music Playlist source this folder is unused and the main menu music keeps playing there). A random playlist is built on each hideout visit; volume defaults to 0 = off, raise it in the settings.'
+  '【藏身处音乐】进入藏身处时播放（"6. 藏身处音乐设置"中来源选"藏身处歌单"时使用；选"主菜单歌单"时不读本文件夹，主菜单音乐会在藏身处继续播放）。首次进入藏身处时按歌单长度随机组成歌单，退出时停靠并保留播放进度，再次进入从暂停处续播；音量默认 0=关闭，需在设置里调大。' \
+  '[Hideout music] Plays inside the hideout (used when the "6. Hideout Music Settings" source is Hideout Playlist; with the Menu Music Playlist source this folder is unused and the main menu music keeps playing there). A random playlist is built on first entry; on exit it is parked with playback progress retained and resumes from the pause point on re-entry; volume defaults to 0 = off, raise it in the settings.'
 
 write_note "$DIST/UISounds/QuestCompleted" \
   '【UI 音效：任务完成】' '[UI sound: quest completed]'
