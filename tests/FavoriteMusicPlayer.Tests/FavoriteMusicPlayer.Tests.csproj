@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>FavoriteMusicPlayer.Tests</RootNamespace>
+    <AssemblyName>FavoriteMusicPlayer.Tests</AssemblyName>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\StreamInfoCacheFile.cs" Link="src\StreamInfoCacheFile.cs" />
+    <Compile Include="..\..\src\AllFailedRetryTracker.cs" Link="src\AllFailedRetryTracker.cs" />
+    <Compile Include="..\..\src\UiSoundRouting.cs" Link="src\UiSoundRouting.cs" />
+  </ItemGroup>
+</Project>

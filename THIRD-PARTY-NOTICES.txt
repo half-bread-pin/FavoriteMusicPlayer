@@ -1,8 +1,9 @@
 FavoriteMusicPlayer bundles the following third-party libraries (compiled into FavoriteMusicPlayer.dll):
 
-Source snapshots are vendored under src/ThirdParty/NVorbis and src/ThirdParty/NLayer; the
-repository does not record an exact upstream version or commit for either snapshot. Local
-modifications were made to these sources for robustness and malformed-input handling.
+Source snapshots are vendored under src/ThirdParty/NVorbis, src/ThirdParty/NLayer and
+src/ThirdParty/PureFlac; the repository does not record an exact upstream version or commit for
+the NVorbis and NLayer snapshots. Local modifications were made to these sources for robustness
+and malformed-input handling (PureFlac 1.0.0: only `#nullable enable` was added to two files).
 
 --------------------------------------------------------------------------------
 NVorbis (Ogg Vorbis decoder) — https://github.com/NVorbis/NVorbis
@@ -96,3 +97,51 @@ portions are courtesy Fluendo, S.A. (Copyright (c) 2005-2012 Fluendo S.A.) and a
 licensed under the Microsoft Public License (Ms-PL) and the MIT license. This project
 uses those portions under the MIT license (the MIT terms are reproduced above; the
 per-file headers also include the same MIT grant).
+
+--------------------------------------------------------------------------------
+PureFlac (FLAC decoder) — https://github.com/FatJohn/PureFlac (NuGet PureFlac 1.0.0)
+Vendored source snapshot: src/ThirdParty/PureFlac/
+--------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2026 JohnShu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+PureFlac is a C# port of the decoding core of dr_flac (dr_libs, David Reid,
+https://github.com/mackron/dr_libs, commit dfe8377631000664666519fdb83da193fd8037f4,
+dr_flac.h v0.13.4). dr_flac is dual-licensed public domain (Unlicense) or MIT No
+Attribution (MIT-0); PureFlac uses it under MIT-0:
+
+Copyright 2023 David Reid
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

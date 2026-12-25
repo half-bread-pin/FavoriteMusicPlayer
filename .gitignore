@@ -3,6 +3,8 @@
 dist/
 src/bin/
 src/obj/
+tests/FavoriteMusicPlayer.Tests/bin/
+tests/FavoriteMusicPlayer.Tests/obj/
 .vs/
 *.user
 .mimosa

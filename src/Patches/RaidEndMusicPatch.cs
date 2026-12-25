@@ -11,15 +11,19 @@ using HarmonyLib;
 namespace FavoriteMusicPlayer.Patches
 {
     // 拦截 GUISounds.PlayEndGameSound：用 DeathMusic / ExtractMusic 文件夹中的
-    // 自定义曲目替换结算音乐并登记时长上限。曲目在 raid 开始时异步预加载，
-    // 触发时只使用已就绪的缓存；尚未就绪或加载失败时放行原版音乐，避免主线程同步解码卡顿。
+    // 自定义曲目替换结算音乐并登记时长上限。曲目在 raid 开始时后台探测元数据，
+    // 回主线程创建并预热流式 clip 后缓存；触发时复用已预热 clip，只经 PrepareForPlay
+    // 与 TryPlaySound 启动，不再重建或重新解码。预热尚未填满时 PrepareForPlay 仍可能
+    // 有有限的等待，尚未就绪、缓存失效或启动失败时放行原版音乐。
     public class RaidEndMusicPatch : ModulePatch
     {
         internal static List<string> deathMusicList = new List<string>();
         internal static List<string> extractMusicList = new List<string>();
         private static Dictionary<EEndGameSoundType, List<string>> raidEndDictionary;
 
-        // Per-raid preloaded cache: one ready clip per end-game sound type.
+        // Per-raid prewarmed cache: one ready streaming clip for a death track and one for an
+        // extract track. PrepareForRaid probes in the background, then creates and prewarms the
+        // clips on the main thread; a trigger consumes its cached clip and retires it after play.
         private static int cacheGeneration = 0;
         private static AudioClip cachedDeathClip;
         private static AudioClip cachedExtractClip;
@@ -34,6 +38,7 @@ namespace FavoriteMusicPlayer.Patches
         private static float pendingLimitMaxSeconds;
         private static float pendingLimitClipLength;
         private static float pendingLimitPlayStartTime;
+        private static long pendingLimitPlaybackToken;
         private static bool hasPendingLimit;
 
         protected override MethodBase GetTargetMethod()
@@ -51,8 +56,9 @@ namespace FavoriteMusicPlayer.Patches
             return method;
         }
 
-        // Starts background decoding of one random death and extract track for this raid.
-        // A new raid invalidates/replaces the previous cache; cancelled loads destroy partially created clips.
+        // Starts background probing of one random death and extract track for this raid, then
+        // creates and prewarms their streaming clips on the main thread (the async continuation
+        // resumes on the Unity main thread). A new raid invalidates/replaces the previous cache.
         internal static async void PrepareForRaid(CancellationToken token)
         {
             ResetCache();
@@ -60,44 +66,69 @@ namespace FavoriteMusicPlayer.Patches
             if (!Plugin.IsNullOrEmpty(deathMusicList))
             {
                 string track = deathMusicList[Plugin.rand.Next(deathMusicList.Count)];
-                AudioClip clip = await Plugin.AsyncRequestAudioClip(track, token);
+                string trackName = Path.GetFileName(track);
+                AudioStreamInfo info = await Plugin.AsyncProbeAudioInfo(track, token);
                 if (!IsCurrent(generation, token))
                 {
-                    if (clip != null)
-                    {
-                        UnityEngine.Object.Destroy(clip);
-                    }
                     return;
                 }
-                if (clip != null && !Plugin.IsClipUsable(clip))
+                AudioClip clip = info != null ? CreatePrewarmedClip(info) : null;
+                if (!IsCurrent(generation, token))
                 {
-                    UnityEngine.Object.Destroy(clip);
-                    clip = null;
+                    DiscardClip(clip);
+                    return;
                 }
                 cachedDeathClip = clip;
-                cachedDeathTrack = Path.GetFileName(track);
-                LogPreloadResult("死亡", cachedDeathTrack, clip);
+                cachedDeathTrack = trackName;
+                LogPreloadResult("死亡", trackName, clip);
             }
             if (!Plugin.IsNullOrEmpty(extractMusicList))
             {
                 string track = extractMusicList[Plugin.rand.Next(extractMusicList.Count)];
-                AudioClip clip = await Plugin.AsyncRequestAudioClip(track, token);
+                string trackName = Path.GetFileName(track);
+                AudioStreamInfo info = await Plugin.AsyncProbeAudioInfo(track, token);
                 if (!IsCurrent(generation, token))
                 {
-                    if (clip != null)
-                    {
-                        UnityEngine.Object.Destroy(clip);
-                    }
                     return;
                 }
-                if (clip != null && !Plugin.IsClipUsable(clip))
+                AudioClip clip = info != null ? CreatePrewarmedClip(info) : null;
+                if (!IsCurrent(generation, token))
                 {
-                    UnityEngine.Object.Destroy(clip);
-                    clip = null;
+                    DiscardClip(clip);
+                    return;
                 }
                 cachedExtractClip = clip;
-                cachedExtractTrack = Path.GetFileName(track);
-                LogPreloadResult("撤离", cachedExtractTrack, clip);
+                cachedExtractTrack = trackName;
+                LogPreloadResult("撤离", trackName, clip);
+            }
+        }
+
+        // Main thread: creates the streaming clip and starts filling it in the background so a
+        // later trigger normally finds it ready. Any failure discards the clip and caches null
+        // so the trigger falls back to the vanilla sound.
+        private static AudioClip CreatePrewarmedClip(AudioStreamInfo info)
+        {
+            AudioClip clip = null;
+            try
+            {
+                clip = StreamingAudio.CreateStreamingClip(info.Path, info);
+                if (clip == null || !Plugin.IsClipUsable(clip))
+                {
+                    DiscardClip(clip);
+                    return null;
+                }
+                if (!StreamingAudio.PrewarmClip(clip))
+                {
+                    DiscardClip(clip);
+                    return null;
+                }
+                return clip;
+            }
+            catch (Exception e)
+            {
+                Plugin.LogSource.LogError("RaidEndMusicPatch: 创建或预热结算音乐失败 " + e);
+                DiscardClip(clip);
+                return null;
             }
         }
 
@@ -105,11 +136,11 @@ namespace FavoriteMusicPlayer.Patches
         {
             if (clip != null)
             {
-                Plugin.LogSource.LogInfo("结算音乐预加载完成（" + label + "）: " + trackName);
+                Plugin.LogInfo("结算音乐预加载完成（" + label + "）: " + trackName);
             }
             else
             {
-                Plugin.LogSource.LogWarning("结算音乐预加载失败（" + label + "）: " + trackName + "，触发时将回退原版音乐");
+                Plugin.LogWarning("结算音乐预加载失败（" + label + "）: " + trackName + "，触发时将回退原版音乐");
             }
         }
 
@@ -118,6 +149,9 @@ namespace FavoriteMusicPlayer.Patches
             return generation == cacheGeneration && !token.IsCancellationRequested;
         }
 
+        // Releases cached clips that were never consumed by a trigger, plus any stale clip from
+        // an in-flight preparation. A clip that already started playing was removed from the
+        // cache by PlayEndGameSound and is retired through the one-shot path instead.
         internal static void ResetCache()
         {
             cacheGeneration++;
@@ -127,25 +161,53 @@ namespace FavoriteMusicPlayer.Patches
             cachedExtractClip = null;
             cachedDeathTrack = null;
             cachedExtractTrack = null;
-            Plugin.RetireAudioClip(deathClip);
-            Plugin.RetireAudioClip(extractClip);
+            if (deathClip != null)
+            {
+                Plugin.RetireAudioClip(deathClip);
+            }
+            if (extractClip != null)
+            {
+                Plugin.RetireAudioClip(extractClip);
+            }
         }
 
-        private static bool TryGetCachedClip(EEndGameSoundType soundType, out AudioClip clip, out string trackName)
+        // Takes the cached clip out of the cache. Ownership transfers to the caller, which must
+        // either start playback and retire it, or discard it on failure.
+        private static AudioClip TakeCachedClip(EEndGameSoundType soundType, out string trackName)
         {
-            clip = null;
             trackName = null;
+            AudioClip clip = null;
             if (soundType == EEndGameSoundType.ArenaLose)
             {
                 clip = cachedDeathClip;
                 trackName = cachedDeathTrack;
+                cachedDeathClip = null;
+                cachedDeathTrack = null;
             }
             else if (soundType == EEndGameSoundType.ArenaWin)
             {
                 clip = cachedExtractClip;
                 trackName = cachedExtractTrack;
+                cachedExtractClip = null;
+                cachedExtractTrack = null;
             }
-            return clip != null && Plugin.IsClipUsable(clip);
+            return clip;
+        }
+
+        private static void DiscardClip(AudioClip clip)
+        {
+            if (clip == null)
+            {
+                return;
+            }
+            StreamingAudio.ForgetClip(clip);
+            try
+            {
+                UnityEngine.Object.Destroy(clip);
+            }
+            catch (Exception)
+            {
+            }
         }
 
         private static void ClearPendingLimit()
@@ -156,6 +218,7 @@ namespace FavoriteMusicPlayer.Patches
             pendingLimitMaxSeconds = 0f;
             pendingLimitClipLength = 0f;
             pendingLimitPlayStartTime = 0f;
+            pendingLimitPlaybackToken = 0;
         }
 
         // A new raid really starting clears any pending limit left over from the previous raid
@@ -166,13 +229,14 @@ namespace FavoriteMusicPlayer.Patches
             ClearPendingLimit();
         }
 
-        private static void SetPendingLimit(AudioSource source, float maxSeconds, AudioClip clip, float clipLength, float playStartTime)
+        private static void SetPendingLimit(AudioSource source, float maxSeconds, AudioClip clip, float clipLength, float playStartTime, long playbackToken)
         {
             pendingLimitSource = source;
             pendingLimitClip = clip;
             pendingLimitMaxSeconds = maxSeconds;
             pendingLimitClipLength = clipLength;
             pendingLimitPlayStartTime = playStartTime;
+            pendingLimitPlaybackToken = playbackToken;
             hasPendingLimit = true;
         }
 
@@ -190,6 +254,7 @@ namespace FavoriteMusicPlayer.Patches
             float maxSeconds = pendingLimitMaxSeconds;
             float clipLength = pendingLimitClipLength;
             float playStartTime = pendingLimitPlayStartTime;
+            long playbackToken = pendingLimitPlaybackToken;
             ClearPendingLimit();
             // The one-shot clip already finished naturally; nothing to limit or stop.
             if (Time.unscaledTime - playStartTime >= clipLength)
@@ -213,11 +278,16 @@ namespace FavoriteMusicPlayer.Patches
             {
                 return;
             }
+            // 该声道已开始新的单次播放时，不再为旧播放安排限时任务。
+            if (playbackToken != 0 && Plugin.GetSourcePlaybackToken(source) != playbackToken)
+            {
+                return;
+            }
             float remaining = clipLength - (Time.unscaledTime - playStartTime);
             if (remaining > maxSeconds)
             {
-                Plugin.LogSource.LogInfo("结算界面已显示，开始结算音乐时长限制（剩余 " + remaining.ToString("F0") + "s，上限 " + maxSeconds.ToString("F0") + "s）");
-                Plugin.ScheduleDuck(source, maxSeconds, clip);
+                Plugin.LogInfo("结算界面已显示，开始结算音乐时长限制（剩余 " + remaining.ToString("F0") + "s，上限 " + maxSeconds.ToString("F0") + "s）");
+                Plugin.ScheduleDuck(source, maxSeconds, clip, playbackToken);
             }
         }
 
@@ -226,37 +296,76 @@ namespace FavoriteMusicPlayer.Patches
         {
             // A new end-game sound supersedes any limit still pending from a previous invocation.
             ClearPendingLimit();
+            bool isDeath = soundType == EEndGameSoundType.ArenaLose;
+            bool isExtract = soundType == EEndGameSoundType.ArenaWin;
+            if (!isDeath && !isExtract)
+            {
+                return true;
+            }
+            if (isDeath && !Plugin.DeathMusicEnabled.Value)
+            {
+                DiscardClip(TakeCachedClip(soundType, out _));
+                return true;
+            }
+            if (isExtract && !Plugin.ExtractMusicEnabled.Value)
+            {
+                DiscardClip(TakeCachedClip(soundType, out _));
+                return true;
+            }
             if (raidEndDictionary == null || !raidEndDictionary.TryGetValue(soundType, out List<string> tracks)
                 || tracks == null || tracks.Count == 0)
             {
+                DiscardClip(TakeCachedClip(soundType, out _));
                 return true;
             }
-            if (!TryGetCachedClip(soundType, out AudioClip clip, out string trackName))
+            AudioClip clip = TakeCachedClip(soundType, out string trackName);
+            if (clip == null)
             {
-                bool hasCached = soundType == EEndGameSoundType.ArenaLose ? cachedDeathClip != null
-                    : soundType == EEndGameSoundType.ArenaWin ? cachedExtractClip != null : false;
-                Plugin.LogSource.LogInfo((hasCached ? "结算音乐缓存已失效，回退原版: " : "结算音乐尚未预加载就绪，回退原版: ") + soundType);
+                Plugin.LogInfo("结算音乐尚未预加载就绪，回退原版: " + soundType);
                 return true;
             }
+            if (!Plugin.IsClipUsable(clip))
+            {
+                DiscardClip(clip);
+                Plugin.LogInfo("结算音乐缓存已失效，回退原版: " + soundType);
+                return true;
+            }
+            if (!StreamingAudio.PrepareForPlay(clip))
+            {
+                DiscardClip(clip);
+                return true;
+            }
+            float volume = isDeath
+                ? Plugin.DeathMusicVolume.Value
+                : Plugin.ExtractMusicVolume.Value;
             bool customStarted = false;
             try
             {
                 float clipLength = clip.length;
-                if (!__instance.TryPlaySound(clip, out AudioSource source))
+                if (!__instance.TryPlaySound(clip, out AudioSource source, false, false, volume))
                 {
+                    DiscardClip(clip);
                     return true;
                 }
-                Plugin.TrackSource(source);
-                Plugin.RegisterOneShotPlayback(clip, clipLength);
                 customStarted = true;
-                Plugin.LogSource.LogInfo(trackName + " assigned to " + soundType);
+                Plugin.TrackSource(source);
+                // Register before retiring so the deferred-retirement path keeps the clip alive
+                // until playback ends, then destroys it through ForgetClip + Destroy.
+                long playbackToken = Plugin.RegisterOneShotPlayback(clip, source, clipLength);
+                Plugin.RetireAudioClip(clip);
+                Plugin.LogInfo(trackName + " assigned to " + soundType);
                 // Defer the duration limit until the results screen is shown.
-                SetPendingLimit(source, Plugin.RaidEndMusicMaxLength.Value, clip, clipLength, Time.unscaledTime);
+                SetPendingLimit(source, isDeath ? Plugin.DeathMusicMaxLength.Value : Plugin.ExtractMusicMaxLength.Value,
+                    clip, clipLength, Time.unscaledTime, playbackToken);
                 return false;
             }
             catch (Exception e)
             {
                 Plugin.LogSource.LogError("RaidEndMusicPatch: 播放结算音乐失败 " + e);
+                if (!customStarted)
+                {
+                    DiscardClip(clip);
+                }
                 // 自定义音乐未开始播放时放行原版；已开始播放则不再叠加原版音乐。
                 return !customStarted;
             }

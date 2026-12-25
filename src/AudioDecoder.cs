@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -25,7 +26,7 @@ namespace FavoriteMusicPlayer
         // Lowest-bitrate compressed audio still decodes to well below this many floats per input byte.
         private const long MaxDecodedFloatsPerInputByte = 64L;
 
-        private enum SampleFormat
+        internal enum SampleFormat
         {
             Pcm8Unsigned,
             Pcm8Signed,
@@ -68,6 +69,10 @@ namespace FavoriteMusicPlayer
                 if (string.Equals(extension, ".aiff", StringComparison.OrdinalIgnoreCase))
                 {
                     return DecodeAiff(path);
+                }
+                if (string.Equals(extension, ".flac", StringComparison.OrdinalIgnoreCase))
+                {
+                    return DecodeFlac(path);
                 }
                 return null;
             }
@@ -136,6 +141,119 @@ namespace FavoriteMusicPlayer
             }
         }
 
+        private static DecodedAudio DecodeFlac(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var decoder = new PureFlac.FlacStreamDecoder(stream, leaveOpen: true))
+            {
+                int channels = decoder.Channels;
+                int sampleRate = decoder.SampleRate;
+                if (!IsValidFormat(channels, sampleRate))
+                {
+                    return null;
+                }
+                long predicted = 0;
+                long totalSamples = decoder.StreamInfo.TotalSamples;
+                if (totalSamples > 0)
+                {
+                    if (totalSamples > MaxDecodedSamples / channels)
+                    {
+                        return null;
+                    }
+                    predicted = totalSamples * channels;
+                    if (!IsWithinBudget(predicted))
+                    {
+                        return null;
+                    }
+                }
+                long maxSamples = AlignDown(MaxDecodedSamples, channels);
+                var output = new FloatBuffer(PreallocationHint(predicted, path), maxSamples);
+                ReadFlacSamples(decoder, output, channels);
+                return BuildDecoded(output, channels, sampleRate);
+            }
+        }
+
+        private static void ReadFlacSamples(PureFlac.FlacStreamDecoder decoder, FloatBuffer output, int channels)
+        {
+            const int ChunkSamples = 8192;
+            int samplesPerChunk = (int)Math.Max(channels, AlignDown(ChunkSamples, channels));
+            int bytesPerSample = decoder.BytesPerSample;
+            int bitsPerSample = decoder.BitsPerSample;
+            byte[] raw = new byte[samplesPerChunk * bytesPerSample + bytesPerSample];
+            float[] converted = new float[samplesPerChunk];
+            int carry = 0;
+            bool eof = false;
+            while (!eof)
+            {
+                int room = output.GetRoom(samplesPerChunk);
+                if (room <= 0)
+                {
+                    int extra = ReadFlacChunk(decoder, raw, converted, 1, ref carry, bitsPerSample, bytesPerSample, out eof);
+                    if (extra > 0)
+                    {
+                        throw new InvalidDataException("Decoded audio exceeds the maximum supported length.");
+                    }
+                    break;
+                }
+                int count = ReadFlacChunk(decoder, raw, converted, room, ref carry, bitsPerSample, bytesPerSample, out eof);
+                if (count > 0)
+                {
+                    output.EnsureRoom(count);
+                    Array.Copy(converted, 0, output.Data, output.Count, count);
+                    output.Advance(count);
+                }
+            }
+        }
+
+        private static int ReadFlacChunk(PureFlac.FlacStreamDecoder decoder, byte[] raw, float[] converted,
+            int maxSamples, ref int carry, int bitsPerSample, int bytesPerSample, out bool eof)
+        {
+            eof = false;
+            int produced = 0;
+            while (produced < maxSamples)
+            {
+                int wantBytes = (maxSamples - produced) * bytesPerSample;
+                int got = decoder.Read(raw, carry, wantBytes);
+                if (got <= 0)
+                {
+                    eof = true;
+                    break;
+                }
+                int total = carry + got;
+                int complete = total / bytesPerSample;
+                if (complete > 0)
+                {
+                    DecodeFlacSamples(raw, 0, complete, converted, produced, bitsPerSample, bytesPerSample);
+                    produced += complete;
+                }
+                int leftover = total - complete * bytesPerSample;
+                for (int i = 0; i < leftover; i++)
+                {
+                    raw[i] = raw[complete * bytesPerSample + i];
+                }
+                carry = leftover;
+            }
+            return produced;
+        }
+
+        // Converts right-aligned signed little-endian FLAC PCM samples to floats in [-1, 1].
+        internal static void DecodeFlacSamples(byte[] source, int sourceOffset, int sampleCount,
+            float[] dest, int destOffset, int bitsPerSample, int bytesPerSample)
+        {
+            double scale = (double)(1L << (bitsPerSample - 1));
+            for (int i = 0, s = sourceOffset; i < sampleCount; i++, s += bytesPerSample)
+            {
+                long value = 0;
+                for (int b = 0; b < bytesPerSample; b++)
+                {
+                    value |= (long)source[s + b] << (8 * b);
+                }
+                int shift = 64 - bytesPerSample * 8;
+                value = (value << shift) >> shift;
+                dest[destOffset + i] = (float)(value / scale);
+            }
+        }
+
         private delegate int SampleReader(float[] buffer, int index, int count);
 
         // Readers work in whole interleaved frames (NVorbis rounds the requested count down to a
@@ -178,109 +296,182 @@ namespace FavoriteMusicPlayer
         {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                byte[] header = new byte[12];
-                if (!ReadExact(stream, header, 0, header.Length)
-                    || !IsFourCC(header, 0, "RIFF")
-                    || !IsFourCC(header, 8, "WAVE"))
+                if (!TryReadWavInfo(stream, out WavInfo info))
                 {
                     return null;
                 }
-
-                bool haveFormat = false;
-                SampleFormat format = SampleFormat.Pcm8Unsigned;
-                int channels = 0;
-                int sampleRate = 0;
-                FloatBuffer output = null;
-                byte[] chunkHeader = new byte[8];
-                long position = 12;
-
-                while (position + 8 <= stream.Length)
-                {
-                    stream.Position = position;
-                    if (!ReadExact(stream, chunkHeader, 0, chunkHeader.Length))
-                    {
-                        break;
-                    }
-                    uint chunkSize = ReadUInt32LE(chunkHeader, 4);
-                    long dataStart = position + 8;
-                    long remaining = stream.Length - dataStart;
-
-                    if (IsFourCC(chunkHeader, 0, "fmt "))
-                    {
-                        if (chunkSize < 16 || chunkSize > 65536 || (long)chunkSize > remaining)
-                        {
-                            return null;
-                        }
-                        byte[] fmt = new byte[chunkSize];
-                        if (!ReadExact(stream, fmt, 0, fmt.Length)
-                            || !TryParseWavFormat(fmt, out format, out channels, out sampleRate))
-                        {
-                            return null;
-                        }
-                        haveFormat = true;
-                    }
-                    else if (IsFourCC(chunkHeader, 0, "data"))
-                    {
-                        if (!haveFormat)
-                        {
-                            return null;
-                        }
-                        bool toEnd = chunkSize == uint.MaxValue;
-                        if (chunkSize == 0 && remaining >= 8 && !LooksLikeChunkChain(stream, dataStart))
-                        {
-                            // A zero size normally means an empty chunk; some streaming writers use
-                            // it as a placeholder for PCM that continues to the end of the file.
-                            toEnd = true;
-                        }
-                        long dataBytes = toEnd ? remaining : Math.Min((long)chunkSize, remaining);
-                        if (dataBytes > 0)
-                        {
-                            int bytesPerSample = BytesPerSample(format);
-                            int frameSize = channels * bytesPerSample;
-                            long maxSamples = AlignDown(MaxDecodedSamples, channels);
-                            long frameCount = dataBytes / frameSize;
-                            if (frameCount > maxSamples / channels)
-                            {
-                                return null;
-                            }
-                            if (frameCount > 0)
-                            {
-                                long sampleCount = frameCount * channels;
-                                if (!IsWithinBudget(sampleCount))
-                                {
-                                    return null;
-                                }
-                                if (output == null)
-                                {
-                                    output = new FloatBuffer(sampleCount, maxSamples);
-                                }
-                                stream.Position = dataStart;
-                                DecodeStreamSamples(stream, output, format, frameSize, frameCount * frameSize);
-                            }
-                        }
-                        if (toEnd)
-                        {
-                            break;
-                        }
-                    }
-
-                    long next = dataStart + (long)chunkSize + (chunkSize & 1u);
-                    if (next <= position || next > stream.Length)
-                    {
-                        break;
-                    }
-                    position = next;
-                }
-
-                if (!haveFormat || output == null)
+                int bytesPerSample = BytesPerSample(info.Format);
+                int frameSize = info.Channels * bytesPerSample;
+                long maxSamples = AlignDown(MaxDecodedSamples, info.Channels);
+                long frameCount = info.TotalFrames;
+                if (frameCount <= 0 || frameCount > maxSamples / info.Channels)
                 {
                     return null;
                 }
-                return BuildDecoded(output, channels, sampleRate);
+                long sampleCount = frameCount * info.Channels;
+                if (!IsWithinBudget(sampleCount))
+                {
+                    return null;
+                }
+                var output = new FloatBuffer(sampleCount, maxSamples);
+                for (int i = 0; i < info.Segments.Length; i++)
+                {
+                    WavDataSegment segment = info.Segments[i];
+                    stream.Position = segment.Start;
+                    DecodeStreamSamples(stream, output, info.Format, frameSize, segment.Length);
+                }
+                return BuildDecoded(output, info.Channels, info.SampleRate);
             }
         }
 
-        private static bool TryParseWavFormat(byte[] fmt, out SampleFormat format, out int channels, out int sampleRate)
+        internal readonly struct WavDataSegment
+        {
+            public readonly long Start;
+            public readonly long Length;
+
+            public WavDataSegment(long start, long length)
+            {
+                Start = start;
+                Length = length;
+            }
+        }
+
+        internal readonly struct WavInfo
+        {
+            public readonly SampleFormat Format;
+            public readonly int Channels;
+            public readonly int SampleRate;
+            public readonly long DataStart;
+            public readonly long DataBytes;
+            public readonly long TotalFrames;
+            public readonly WavDataSegment[] Segments;
+
+            public WavInfo(SampleFormat format, int channels, int sampleRate, long dataStart, long dataBytes)
+                : this(format, channels, sampleRate,
+                    new[] { new WavDataSegment(dataStart, dataBytes) },
+                    dataBytes)
+            {
+            }
+
+            public WavInfo(SampleFormat format, int channels, int sampleRate,
+                WavDataSegment[] segments, long dataBytes)
+            {
+                Format = format;
+                Channels = channels;
+                SampleRate = sampleRate;
+                Segments = segments;
+                DataStart = segments != null && segments.Length > 0 ? segments[0].Start : 0;
+                DataBytes = dataBytes;
+                int frameSize = channels * AudioDecoder.BytesPerSample(format);
+                long totalFrames = 0;
+                if (segments != null && frameSize > 0)
+                {
+                    for (int i = 0; i < segments.Length; i++)
+                    {
+                        totalFrames += segments[i].Length / frameSize;
+                    }
+                }
+                TotalFrames = totalFrames;
+            }
+        }
+
+        // Parses a RIFF/WAVE header and collects all valid data chunks (complete PCM frames only)
+        // in file order without decoding their samples. A zero-size data chunk is treated as
+        // extending to EOF unless the following bytes form a complete chunk chain.
+        internal static bool TryReadWavInfo(Stream stream, out WavInfo info)
+        {
+            info = default;
+            byte[] header = new byte[12];
+            if (!ReadExact(stream, header, 0, header.Length)
+                || !IsFourCC(header, 0, "RIFF")
+                || !IsFourCC(header, 8, "WAVE"))
+            {
+                return false;
+            }
+
+            bool haveFormat = false;
+            SampleFormat format = SampleFormat.Pcm8Unsigned;
+            int channels = 0;
+            int sampleRate = 0;
+            var segments = new List<WavDataSegment>();
+            long totalDataBytes = 0;
+            byte[] chunkHeader = new byte[8];
+            long position = 12;
+
+            while (position + 8 <= stream.Length)
+            {
+                stream.Position = position;
+                if (!ReadExact(stream, chunkHeader, 0, chunkHeader.Length))
+                {
+                    break;
+                }
+                uint chunkSize = ReadUInt32LE(chunkHeader, 4);
+                long dataStart = position + 8;
+                long remaining = stream.Length - dataStart;
+
+                if (IsFourCC(chunkHeader, 0, "fmt "))
+                {
+                    if (chunkSize < 16 || chunkSize > 65536 || (long)chunkSize > remaining)
+                    {
+                        return false;
+                    }
+                    byte[] fmt = new byte[chunkSize];
+                    if (!ReadExact(stream, fmt, 0, fmt.Length)
+                        || !TryParseWavFormat(fmt, out format, out channels, out sampleRate))
+                    {
+                        return false;
+                    }
+                    haveFormat = true;
+                }
+                else if (IsFourCC(chunkHeader, 0, "data"))
+                {
+                    if (!haveFormat)
+                    {
+                        return false;
+                    }
+                    bool toEnd = chunkSize == uint.MaxValue;
+                    if (chunkSize == 0 && remaining >= 8 && !LooksLikeChunkChain(stream, dataStart))
+                    {
+                        // A zero size normally means an empty chunk; some streaming writers use
+                        // it as a placeholder for PCM that continues to the end of the file.
+                        toEnd = true;
+                    }
+                    long dataBytes = toEnd ? remaining : Math.Min((long)chunkSize, remaining);
+                    if (dataBytes > 0)
+                    {
+                        int frameSize = channels * BytesPerSample(format);
+                        // A data chunk shorter than one frame holds no playable samples; skip
+                        // it and keep scanning so later valid data chunks are decoded.
+                        long frameCount = frameSize > 0 ? dataBytes / frameSize : 0;
+                        if (frameCount > 0)
+                        {
+                            segments.Add(new WavDataSegment(dataStart, frameCount * frameSize));
+                            totalDataBytes += dataBytes;
+                        }
+                    }
+                    if (toEnd)
+                    {
+                        break;
+                    }
+                }
+
+                long next = dataStart + (long)chunkSize + (chunkSize & 1u);
+                if (next <= position || next > stream.Length)
+                {
+                    break;
+                }
+                position = next;
+            }
+
+            if (segments.Count == 0)
+            {
+                return false;
+            }
+            info = new WavInfo(format, channels, sampleRate, segments.ToArray(), totalDataBytes);
+            return true;
+        }
+
+        internal static bool TryParseWavFormat(byte[] fmt, out SampleFormat format, out int channels, out int sampleRate)
         {
             format = SampleFormat.Pcm8Unsigned;
             channels = 0;
@@ -341,141 +532,172 @@ namespace FavoriteMusicPlayer
         {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                byte[] header = new byte[12];
-                if (!ReadExact(stream, header, 0, header.Length) || !IsFourCC(header, 0, "FORM"))
+                if (!TryReadAiffInfo(stream, out AiffInfo info))
                 {
                     return null;
                 }
-                bool compressed;
-                if (IsFourCC(header, 8, "AIFF"))
-                {
-                    compressed = false;
-                }
-                else if (IsFourCC(header, 8, "AIFC"))
-                {
-                    compressed = true;
-                }
-                else
+                int bytesPerSample = BytesPerSample(info.Format);
+                int frameSize = info.Channels * bytesPerSample;
+                long maxSamples = AlignDown(MaxDecodedSamples, info.Channels);
+                long framesAvailable = info.SoundAvailable / frameSize;
+                long frameCount = info.NumFrames > 0 ? Math.Min((long)info.NumFrames, framesAvailable) : framesAvailable;
+                if (frameCount <= 0 || frameCount > maxSamples / info.Channels)
                 {
                     return null;
                 }
-
-                bool haveComm = false;
-                int channels = 0;
-                uint numFrames = 0;
-                int sampleBits = 0;
-                int sampleRate = 0;
-                string compression = null;
-                long soundStart = -1;
-                long soundAvailable = 0;
-                byte[] chunkHeader = new byte[8];
-                long position = 12;
-
-                while (position + 8 <= stream.Length)
-                {
-                    stream.Position = position;
-                    if (!ReadExact(stream, chunkHeader, 0, chunkHeader.Length))
-                    {
-                        break;
-                    }
-                    uint chunkSize = ReadUInt32BE(chunkHeader, 4);
-                    long dataStart = position + 8;
-                    long remaining = stream.Length - dataStart;
-
-                    if (IsFourCC(chunkHeader, 0, "COMM"))
-                    {
-                        if (chunkSize < 18 || chunkSize > 65536 || (long)chunkSize > remaining)
-                        {
-                            return null;
-                        }
-                        if (compressed && chunkSize < 22)
-                        {
-                            return null;
-                        }
-                        byte[] comm = new byte[chunkSize];
-                        if (!ReadExact(stream, comm, 0, comm.Length))
-                        {
-                            return null;
-                        }
-                        channels = (short)ReadUInt16BE(comm, 0);
-                        numFrames = ReadUInt32BE(comm, 2);
-                        sampleBits = (short)ReadUInt16BE(comm, 6);
-                        double rate = ReadExtended80(comm, 8);
-                        if (double.IsNaN(rate) || double.IsInfinity(rate) || rate < 1.0 || rate > 1_000_000.0)
-                        {
-                            return null;
-                        }
-                        sampleRate = (int)Math.Round(rate);
-                        compression = compressed ? Encoding.ASCII.GetString(comm, 18, 4) : null;
-                        haveComm = true;
-                    }
-                    else if (IsFourCC(chunkHeader, 0, "SSND"))
-                    {
-                        if (soundStart < 0 && chunkSize >= 8)
-                        {
-                            long usable = Math.Min((long)chunkSize, remaining);
-                            if (usable < 8)
-                            {
-                                return null;
-                            }
-                            byte[] ssndHeader = new byte[8];
-                            if (!ReadExact(stream, ssndHeader, 0, ssndHeader.Length))
-                            {
-                                return null;
-                            }
-                            uint offset = ReadUInt32BE(ssndHeader, 0);
-                            if ((long)offset > usable - 8)
-                            {
-                                return null;
-                            }
-                            soundStart = dataStart + 8 + offset;
-                            soundAvailable = usable - 8 - offset;
-                        }
-                    }
-
-                    long next = dataStart + (long)chunkSize + (chunkSize & 1u);
-                    if (next <= position || next > stream.Length)
-                    {
-                        break;
-                    }
-                    position = next;
-                }
-
-                if (!haveComm || soundStart < 0 || soundAvailable <= 0)
-                {
-                    return null;
-                }
-                if (!TryMapAiffFormat(compressed, compression, sampleBits, out SampleFormat format))
-                {
-                    return null;
-                }
-                if (!IsValidFormat(channels, sampleRate))
-                {
-                    return null;
-                }
-
-                int bytesPerSample = BytesPerSample(format);
-                int frameSize = channels * bytesPerSample;
-                long maxSamples = AlignDown(MaxDecodedSamples, channels);
-                long framesAvailable = soundAvailable / frameSize;
-                long frameCount = numFrames > 0 ? Math.Min(numFrames, framesAvailable) : framesAvailable;
-                if (frameCount <= 0 || frameCount > maxSamples / channels)
-                {
-                    return null;
-                }
-                long estimatedSamples = frameCount * channels;
+                long estimatedSamples = frameCount * info.Channels;
                 if (!IsWithinBudget(estimatedSamples))
                 {
                     return null;
                 }
                 var output = new FloatBuffer(estimatedSamples, maxSamples);
-                stream.Position = soundStart;
-                DecodeStreamSamples(stream, output, format, frameSize, frameCount * frameSize);
-                return BuildDecoded(output, channels, sampleRate);
+                stream.Position = info.SoundStart;
+                DecodeStreamSamples(stream, output, info.Format, frameSize, frameCount * frameSize);
+                return BuildDecoded(output, info.Channels, info.SampleRate);
             }
         }
 
-        private static bool TryMapAiffFormat(bool compressed, string compression, int sampleBits, out SampleFormat format)
+        internal readonly struct AiffInfo
+        {
+            public readonly SampleFormat Format;
+            public readonly int Channels;
+            public readonly int SampleRate;
+            public readonly long SoundStart;
+            public readonly long SoundAvailable;
+            public readonly uint NumFrames;
+
+            public AiffInfo(SampleFormat format, int channels, int sampleRate, long soundStart, long soundAvailable, uint numFrames)
+            {
+                Format = format;
+                Channels = channels;
+                SampleRate = sampleRate;
+                SoundStart = soundStart;
+                SoundAvailable = soundAvailable;
+                NumFrames = numFrames;
+            }
+        }
+
+        // Parses a FORM/AIFF or FORM/AIFC header and locates the SSND sample data without decoding it.
+        internal static bool TryReadAiffInfo(Stream stream, out AiffInfo info)
+        {
+            info = default;
+            byte[] header = new byte[12];
+            if (!ReadExact(stream, header, 0, header.Length) || !IsFourCC(header, 0, "FORM"))
+            {
+                return false;
+            }
+            bool compressed;
+            if (IsFourCC(header, 8, "AIFF"))
+            {
+                compressed = false;
+            }
+            else if (IsFourCC(header, 8, "AIFC"))
+            {
+                compressed = true;
+            }
+            else
+            {
+                return false;
+            }
+
+            bool haveComm = false;
+            int channels = 0;
+            uint numFrames = 0;
+            int sampleBits = 0;
+            int sampleRate = 0;
+            string compression = null;
+            long soundStart = -1;
+            long soundAvailable = 0;
+            byte[] chunkHeader = new byte[8];
+            long position = 12;
+
+            while (position + 8 <= stream.Length)
+            {
+                stream.Position = position;
+                if (!ReadExact(stream, chunkHeader, 0, chunkHeader.Length))
+                {
+                    break;
+                }
+                uint chunkSize = ReadUInt32BE(chunkHeader, 4);
+                long dataStart = position + 8;
+                long remaining = stream.Length - dataStart;
+
+                if (IsFourCC(chunkHeader, 0, "COMM"))
+                {
+                    if (chunkSize < 18 || chunkSize > 65536 || (long)chunkSize > remaining)
+                    {
+                        return false;
+                    }
+                    if (compressed && chunkSize < 22)
+                    {
+                        return false;
+                    }
+                    byte[] comm = new byte[chunkSize];
+                    if (!ReadExact(stream, comm, 0, comm.Length))
+                    {
+                        return false;
+                    }
+                    channels = (short)ReadUInt16BE(comm, 0);
+                    numFrames = ReadUInt32BE(comm, 2);
+                    sampleBits = (short)ReadUInt16BE(comm, 6);
+                    double rate = ReadExtended80(comm, 8);
+                    if (double.IsNaN(rate) || double.IsInfinity(rate) || rate < 1.0 || rate > 1_000_000.0)
+                    {
+                        return false;
+                    }
+                    sampleRate = (int)Math.Round(rate);
+                    compression = compressed ? Encoding.ASCII.GetString(comm, 18, 4) : null;
+                    haveComm = true;
+                }
+                else if (IsFourCC(chunkHeader, 0, "SSND"))
+                {
+                    if (soundStart < 0 && chunkSize >= 8)
+                    {
+                        long usable = Math.Min((long)chunkSize, remaining);
+                        if (usable < 8)
+                        {
+                            return false;
+                        }
+                        byte[] ssndHeader = new byte[8];
+                        if (!ReadExact(stream, ssndHeader, 0, ssndHeader.Length))
+                        {
+                            return false;
+                        }
+                        uint offset = ReadUInt32BE(ssndHeader, 0);
+                        if ((long)offset > usable - 8)
+                        {
+                            return false;
+                        }
+                        soundStart = dataStart + 8 + offset;
+                        soundAvailable = usable - 8 - offset;
+                    }
+                }
+
+                long next = dataStart + (long)chunkSize + (chunkSize & 1u);
+                if (next <= position || next > stream.Length)
+                {
+                    break;
+                }
+                position = next;
+            }
+
+            if (!haveComm || soundStart < 0 || soundAvailable <= 0)
+            {
+                return false;
+            }
+            if (!TryMapAiffFormat(compressed, compression, sampleBits, out SampleFormat format))
+            {
+                return false;
+            }
+            if (!IsValidFormat(channels, sampleRate))
+            {
+                return false;
+            }
+            info = new AiffInfo(format, channels, sampleRate, soundStart, soundAvailable, numFrames);
+            return true;
+        }
+
+        internal static bool TryMapAiffFormat(bool compressed, string compression, int sampleBits, out SampleFormat format)
         {
             format = SampleFormat.Pcm8Signed;
             if (!compressed)
@@ -572,7 +794,7 @@ namespace FavoriteMusicPlayer
             }
         }
 
-        private static void DecodeSamples(byte[] source, float[] dest, int destOffset, int sampleCount, SampleFormat format)
+        internal static void DecodeSamples(byte[] source, float[] dest, int destOffset, int sampleCount, SampleFormat format)
         {
             const float Scale8 = 1f / 128f;
             const float Scale16 = 1f / 32768f;
@@ -710,7 +932,7 @@ namespace FavoriteMusicPlayer
             return value;
         }
 
-        private static int BytesPerSample(SampleFormat format)
+        internal static int BytesPerSample(SampleFormat format)
         {
             switch (format)
             {
@@ -736,7 +958,7 @@ namespace FavoriteMusicPlayer
             }
         }
 
-        private static bool IsValidFormat(int channels, int sampleRate)
+        internal static bool IsValidFormat(int channels, int sampleRate)
         {
             return channels >= 1 && channels <= 64 && sampleRate >= 1 && sampleRate <= 1_000_000;
         }
@@ -805,7 +1027,7 @@ namespace FavoriteMusicPlayer
             };
         }
 
-        private static double ReadExtended80(byte[] data, int offset)
+        internal static double ReadExtended80(byte[] data, int offset)
         {
             bool negative = (data[offset] & 0x80) != 0;
             int exponent = ((data[offset] & 0x7F) << 8) | data[offset + 1];
@@ -826,7 +1048,7 @@ namespace FavoriteMusicPlayer
             return negative ? -value : value;
         }
 
-        private static bool IsFourCC(byte[] buffer, int offset, string fourCC)
+        internal static bool IsFourCC(byte[] buffer, int offset, string fourCC)
         {
             return buffer[offset] == fourCC[0]
                 && buffer[offset + 1] == fourCC[1]
@@ -885,12 +1107,12 @@ namespace FavoriteMusicPlayer
             return false;
         }
 
-        private static ushort ReadUInt16LE(byte[] buffer, int offset)
+        internal static ushort ReadUInt16LE(byte[] buffer, int offset)
         {
             return (ushort)(buffer[offset] | (buffer[offset + 1] << 8));
         }
 
-        private static uint ReadUInt32LE(byte[] buffer, int offset)
+        internal static uint ReadUInt32LE(byte[] buffer, int offset)
         {
             return (uint)(buffer[offset]
                 | (buffer[offset + 1] << 8)
@@ -898,12 +1120,12 @@ namespace FavoriteMusicPlayer
                 | (buffer[offset + 3] << 24));
         }
 
-        private static ushort ReadUInt16BE(byte[] buffer, int offset)
+        internal static ushort ReadUInt16BE(byte[] buffer, int offset)
         {
             return (ushort)((buffer[offset] << 8) | buffer[offset + 1]);
         }
 
-        private static uint ReadUInt32BE(byte[] buffer, int offset)
+        internal static uint ReadUInt32BE(byte[] buffer, int offset)
         {
             return ((uint)buffer[offset] << 24)
                 | ((uint)buffer[offset + 1] << 16)
@@ -911,7 +1133,7 @@ namespace FavoriteMusicPlayer
                 | buffer[offset + 3];
         }
 
-        private static int ReadUpTo(Stream stream, byte[] buffer, int offset, int count)
+        internal static int ReadUpTo(Stream stream, byte[] buffer, int offset, int count)
         {
             int total = 0;
             while (total < count)
@@ -926,7 +1148,7 @@ namespace FavoriteMusicPlayer
             return total;
         }
 
-        private static bool ReadExact(Stream stream, byte[] buffer, int offset, int count)
+        internal static bool ReadExact(Stream stream, byte[] buffer, int offset, int count)
         {
             return ReadUpTo(stream, buffer, offset, count) == count;
         }

@@ -51,11 +51,11 @@ namespace FavoriteMusicPlayer.Patches
             if (Plugin.combatTimer < Plugin.CombatAttackedEntryTime.Value)
             {
                 Plugin.combatTimer = Plugin.CombatAttackedEntryTime.Value;
-                Plugin.LogSource.LogInfo("Player shot at. Combat Timer set to " + Plugin.combatTimer);
+                Plugin.LogInfo("Player shot at. Combat Timer set to " + Plugin.combatTimer);
             }
             else
             {
-                Plugin.LogSource.LogInfo("Player shot at");
+                Plugin.LogInfo("Player shot at");
             }
         }
     }
@@ -86,11 +86,11 @@ namespace FavoriteMusicPlayer.Patches
             if (Plugin.combatTimer < Plugin.CombatFireEntryTime.Value)
             {
                 Plugin.combatTimer = Plugin.CombatFireEntryTime.Value;
-                Plugin.LogSource.LogInfo("Player fired. Combat timer set to " + Plugin.CombatFireEntryTime.Value);
+                Plugin.LogInfo("Player fired. Combat timer set to " + Plugin.CombatFireEntryTime.Value);
             }
             else
             {
-                Plugin.LogSource.LogInfo("Player fired");
+                Plugin.LogInfo("Player fired");
             }
             return true;
         }
@@ -130,11 +130,11 @@ namespace FavoriteMusicPlayer.Patches
                 if (Plugin.combatTimer < Plugin.CombatHitEntryTime.Value)
                 {
                     Plugin.combatTimer = Plugin.CombatHitEntryTime.Value;
-                    Plugin.LogSource.LogInfo("Player hit. Combat timer set to " + Plugin.CombatHitEntryTime.Value);
+                    Plugin.LogInfo("Player hit. Combat timer set to " + Plugin.CombatHitEntryTime.Value);
                 }
                 else
                 {
-                    Plugin.LogSource.LogInfo("Player hit");
+                    Plugin.LogInfo("Player hit");
                 }
             }
         }
@@ -171,12 +171,12 @@ namespace FavoriteMusicPlayer.Patches
                 if (Plugin.combatTimer < Plugin.CombatDangerEntryTime.Value)
                 {
                     Plugin.combatTimer = Plugin.CombatDangerEntryTime.Value;
-                    Plugin.LogSource.LogInfo("Player shot near. Combat Timer set to " + Plugin.combatTimer);
+                    Plugin.LogInfo("Player shot near. Combat Timer set to " + Plugin.combatTimer);
                 }
             }
             else
             {
-                Plugin.LogSource.LogInfo("Enemy shot fired past cutoff distance");
+                Plugin.LogInfo("Enemy shot fired past cutoff distance");
             }
             return true;
         }
@@ -217,12 +217,12 @@ namespace FavoriteMusicPlayer.Patches
                 if (Plugin.combatTimer < Plugin.CombatGrenadeEntryTime.Value)
                 {
                     Plugin.combatTimer = Plugin.CombatGrenadeEntryTime.Value;
-                    Plugin.LogSource.LogInfo("Grenade explosion near. Combat timer set to " + Plugin.combatTimer);
+                    Plugin.LogInfo("Grenade explosion near. Combat timer set to " + Plugin.combatTimer);
                 }
             }
             else
             {
-                Plugin.LogSource.LogInfo("Grenade explosion past cutoff distance");
+                Plugin.LogInfo("Grenade explosion past cutoff distance");
             }
             return true;
         }

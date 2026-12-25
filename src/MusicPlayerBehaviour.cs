@@ -27,6 +27,16 @@ namespace FavoriteMusicPlayer
         private float spawnEndTime = 0f;
         private List<AudioClip> combatMusicClipList = new List<AudioClip>();
         private bool combatMusicReady = false;
+        // Combat track startup failures: a clip whose streaming startup failed is skipped; when
+        // every track has failed the failure marks are cleared for the next rotation so transient
+        // failures can recover instead of silencing combat music for the rest of the raid.
+        private readonly HashSet<AudioClip> failedCombatClips = new HashSet<AudioClip>();
+        private readonly HashSet<AudioClip> combatFailureLoggedClips = new HashSet<AudioClip>();
+        private float nextCombatPlayAttemptTime = 0f;
+        private bool combatAllFailedWarned = false;
+        private const float CombatPlayRetryDelaySeconds = 2f;
+        // Set once the disabled ambient channel has released its loaded clips and prewarm state.
+        private bool soundtrackDisabledCleanupDone = false;
         private Dictionary<EnvironmentType, float> environmentDict = new Dictionary<EnvironmentType, float>
         {
             [EnvironmentType.Outdoor] = 1f
@@ -35,23 +45,51 @@ namespace FavoriteMusicPlayer
         // Raid/hideout loader generations: a transition or reset invalidates older async continuations
         // so they cannot mutate shared track lists or playback state of the new session.
         private static int raidGeneration = 0;
-        private static int hideoutGeneration = 0;
         private static CancellationTokenSource raidLoadCts;
-        private static CancellationTokenSource hideoutLoadCts;
         private static bool raidSessionActive = false;
+        // Returning from a raid runs a one-time UI sound clip reload and raid-end cache cleanup once
+        // per raid session.
+        private static bool menuResumeTasksPending = false;
 
         // Hideout state.
         private static bool prevInHideout = false;
-        private static bool HasStartedLoadingHideoutAudio = false;
+        internal static bool HasStartedLoadingHideoutAudio = false;
         // Whether the game's menu-channel volume fade tween has been killed for this hideout visit.
         private static bool hideoutMenuTweenKilled = false;
         // Warn once when the menu music source is missing to avoid logging every frame.
         private static bool hideoutMenuVolumeWarned = false;
+        // Set when the hideout playback order changes while the hideout playlist is playing: the
+        // current track keeps playing, and ParkHideoutPlaylist discards the old playlist on exit or
+        // source switch so the next hideout visit rebuilds it with the new order.
+        private static bool orderChangeRebuildPending = false;
 
         internal void Update()
         {
+            StreamingAudio.TickPersistentCache();
+            Plugin.TickSettingsRefresh();
+            if (Plugin.ConsumeAudioSystemReset())
+            {
+                try
+                {
+                    MenuMusicPatch.HandleAudioSystemReset();
+                }
+                catch (Exception e)
+                {
+                    Plugin.LogSource?.LogError("处理音频系统重置时出错: " + e);
+                }
+                try
+                {
+                    HideoutMusicJukebox.HandleAudioSystemReset();
+                }
+                catch (Exception e)
+                {
+                    Plugin.LogSource?.LogError("处理藏身处音频系统重置时出错: " + e);
+                }
+            }
             Scheduler.Tick();
             Plugin.ProcessRetiredClips();
+            Plugin.ProcessDucks();
+            StreamingAudio.ReleaseUnusedSessions();
 
             // Hideout detection: the hideout GameWorld stays cached after leaving the hideout, so
             // LocationId alone is not enough. InHideout = world is hideout && (first load in progress
@@ -65,7 +103,8 @@ namespace FavoriteMusicPlayer
                 && hideoutGame.Status == GameStatus.Running;
             bool inHideout = worldInHideout && (hideoutLoading || Plugin.HideoutShown);
             Plugin.InHideout = inHideout;
-            Plugin.HideoutMusicActive = inHideout && Plugin.HideoutMusicPlaylist != null
+            Plugin.HideoutMusicActive = inHideout && Plugin.HideoutMusicEnabled.Value
+                && Plugin.HideoutMusicPlaylist != null
                 && Plugin.HideoutMusicPlaylist.Value == Plugin.EHideoutMusicPlaylist.HideoutPlaylist;
 
             // Enter/exit edges trigger one-time actions; per-frame hideout behavior is maintained by UpdateHideoutMusic.
@@ -85,12 +124,16 @@ namespace FavoriteMusicPlayer
             {
                 raidSessionActive = true;
                 ResetRaidPlayback();
+                MenuMusicPatch.OnRaidStarted();
+                menuResumeTasksPending = true;
             }
             else if (!Plugin.InRaid && raidSessionActive)
             {
                 raidSessionActive = false;
                 ResetRaidPlayback();
             }
+
+            MenuMusicPatch.TickMenuMusicEnableState(inHideout);
 
             MenuMusicJukebox.MenuMusicControls();
             // The hideout branch must run before the !InRaid / in-raid branches: the hideout never
@@ -99,19 +142,25 @@ namespace FavoriteMusicPlayer
             if (inHideout)
             {
                 UpdateHideoutMusic();
+                MenuMusicPatch.RecordMenuSourceState();
                 return;
             }
             if (!Plugin.InRaid)
             {
-                if (!MenuMusicPatch.HasReloadedAudio)
+                if (menuResumeTasksPending)
                 {
-                    MenuMusicPatch.LoadAudioClips();
+                    menuResumeTasksPending = false;
                     UISoundsPatch.LoadUIClips();
                     // Returning to the menu ends the raid-end use case; release cached death/extract clips
                     // (deferred safely if the results clip is still playing).
                     RaidEndMusicPatch.ResetCache();
                 }
+                if (!MenuMusicPatch.HasReloadedAudio)
+                {
+                    MenuMusicPatch.LoadAudioClips();
+                }
                 MenuMusicPatch.TickMenuMusicRecovery();
+                MenuMusicPatch.RecordMenuSourceState();
                 SoundtrackJukebox.soundtrackCalled = false;
                 HasStartedLoadingAudio = false;
                 spawnTrackHasPlayed = false;
@@ -121,10 +170,10 @@ namespace FavoriteMusicPlayer
                     spawnTrackClip = null;
                 }
                 spawnTimerActive = false;
-                Plugin.ProcessDucks();
                 return;
             }
 
+            MenuMusicPatch.RecordMenuSourceState();
             if (gameWorld == null || gameWorld.MainPlayer == null)
             {
                 return;
@@ -135,9 +184,8 @@ namespace FavoriteMusicPlayer
                 Audio.soundtrackAudioSource = gameObject.AddComponent<AudioSource>();
                 Audio.spawnAudioSource = gameObject.AddComponent<AudioSource>();
                 Audio.combatAudioSource = gameObject.AddComponent<AudioSource>();
-                Plugin.LogSource.LogWarning("AudioSources added to game");
+                Plugin.LogWarning("AudioSources added to game");
             }
-            MenuMusicPatch.HasReloadedAudio = false;
             RecoverInvalidRaidAudioIfNeeded();
             PrepareRaidAudioClips();
 
@@ -154,7 +202,7 @@ namespace FavoriteMusicPlayer
             SoundtrackJukebox.SoundtrackControls();
             SoundtrackJukebox.soundtrackCalled = true;
             SoundtrackJukebox.PlaySoundtrack();
-            Plugin.ProcessDucks();
+            MaintainAmbientChannelCleanup();
         }
 
         // Called when the raid world is disposed: treat the raid session as ended immediately.
@@ -188,14 +236,15 @@ namespace FavoriteMusicPlayer
             spawnTimerActive = false;
             spawnEndTime = 0f;
             combatMusicReady = false;
+            ResetCombatRetryState();
+            soundtrackDisabledCleanupDone = false;
             Plugin.combatTimer = 0f;
             Plugin.lerp = 0f;
-            Plugin.ambientTrackNamesArray.Clear();
             StopAndClearSource(Audio.spawnAudioSource);
             StopAndClearSource(Audio.soundtrackAudioSource);
             StopAndClearSource(Audio.combatAudioSource);
             Plugin.RetireAndClearAudioClips(combatMusicClipList);
-            Plugin.RetireAndClearAudioClips(Plugin.ambientTrackArray);
+            SoundtrackJukebox.Playlist.Clear();
             Plugin.RetireAudioClip(oldSpawnTrackClip);
         }
 
@@ -226,31 +275,9 @@ namespace FavoriteMusicPlayer
             }
         }
 
-        private static void CancelHideoutLoading()
-        {
-            hideoutGeneration++;
-            CancellationTokenSource cts = hideoutLoadCts;
-            hideoutLoadCts = null;
-            if (cts != null)
-            {
-                try
-                {
-                    cts.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
-        }
-
         private static bool IsRaidLoadValid(int generation, CancellationToken token)
         {
             return generation == raidGeneration && !token.IsCancellationRequested;
-        }
-
-        private static bool IsHideoutLoadValid(int generation, CancellationToken token)
-        {
-            return generation == hideoutGeneration && !token.IsCancellationRequested;
         }
 
         // ============ 藏身处音乐 ============
@@ -265,7 +292,7 @@ namespace FavoriteMusicPlayer
         private static void OnHideoutEntered()
         {
             MenuMusicJukebox.PauseForHideout();
-            Plugin.LogSource.LogInfo("进入藏身处：主菜单歌单已暂停（来源=" + (Plugin.HideoutMusicActive ? "藏身处歌单" : "主菜单歌单") + "）");
+            Plugin.LogInfo("进入藏身处：主菜单歌单已暂停（来源=" + (Plugin.HideoutMusicActive ? "藏身处歌单" : "主菜单歌单") + "）");
         }
 
         // Hideout leave edge: park the hideout playlist (keeps clips and position for the next visit),
@@ -276,18 +303,23 @@ namespace FavoriteMusicPlayer
             MenuMusicJukebox.ResumeForHideout();
             hideoutMenuTweenKilled = false;
             hideoutMenuVolumeWarned = false;
-            Plugin.LogSource.LogInfo("离开藏身处：藏身处歌单已停靠，主菜单歌单已恢复");
+            Plugin.LogInfo("离开藏身处：藏身处歌单已停靠，主菜单歌单已恢复");
         }
 
         private void UpdateHideoutMusic()
         {
-            // UI sound duration limits also apply inside the hideout.
-            Plugin.ProcessDucks();
-
             var currentGame = Singleton<AbstractGame>.Instance;
             if (currentGame == null || currentGame.Status != GameStatus.Started)
             {
                 // Loading period: the paused main menu playlist stays silent and the hideout playlist does not start.
+                return;
+            }
+
+            if (!Plugin.HideoutMusicEnabled.Value)
+            {
+                // Hideout music disabled: menu stays paused for the whole visit and nothing custom plays.
+                ParkHideoutPlaylist();
+                MenuMusicJukebox.PauseForHideout();
                 return;
             }
 
@@ -298,12 +330,11 @@ namespace FavoriteMusicPlayer
                 if (Audio.hideoutAudioSource == null)
                 {
                     Audio.hideoutAudioSource = gameObject.AddComponent<AudioSource>();
-                    Plugin.LogSource.LogWarning("藏身处音乐 AudioSource added to game");
+                    Plugin.LogWarning("藏身处音乐 AudioSource added to game");
                 }
-                if (HasStartedLoadingHideoutAudio && Plugin.AnyClipUnusable(Plugin.hideoutTrackArray))
+                if (HasStartedLoadingHideoutAudio && HideoutMusicJukebox.Playlist.AnyLoadedClipUnusable())
                 {
-                    Plugin.LogSource.LogWarning("藏身处歌单音频数据已失效，重新加载藏身处歌单");
-                    DiscardHideoutPlaylist();
+                    HideoutMusicJukebox.RecoverInvalidClips();
                 }
                 PrepareHideoutAudioClips();
                 // The hideout channel volume follows the config value directly (no indoor/headset multipliers).
@@ -322,6 +353,7 @@ namespace FavoriteMusicPlayer
                 ParkHideoutPlaylist();
                 MenuMusicJukebox.ResumeForHideout();
                 FadeMenuMusicInHideout(Plugin.HideoutMusicVolume.Value);
+                MenuMusicPatch.EnsureMenuMusicPlayingInHideout();
             }
         }
 
@@ -335,7 +367,7 @@ namespace FavoriteMusicPlayer
                 if (!hideoutMenuVolumeWarned)
                 {
                     hideoutMenuVolumeWarned = true;
-                    Plugin.LogSource.LogWarning("主菜单音乐声道尚未捕获（MenuMusicPatch 未生效或尚未触发过），藏身处内无法续播主菜单音乐");
+                    Plugin.LogWarning("主菜单音乐声道尚未捕获（MenuMusicPatch 未生效或尚未触发过），藏身处内无法续播主菜单音乐");
                 }
                 return;
             }
@@ -345,47 +377,111 @@ namespace FavoriteMusicPlayer
                 // Kill all tweens on the menu channel (the game's enter-hideout fade) so it cannot
                 // overwrite the volume written here.
                 DG.Tweening.DOTween.Kill(Audio.menuMusicAudioSource);
-                Plugin.LogSource.LogInfo("藏身处内接管主菜单音乐音量（已终止游戏的音量渐隐 tween）");
+                Plugin.LogInfo("藏身处内接管主菜单音乐音量（已终止游戏的音量渐隐 tween）");
             }
             // 0.5 per second ≈ a 2 second transition, matching the game's own fade timing.
             Audio.menuMusicAudioSource.volume = Mathf.MoveTowards(Audio.menuMusicAudioSource.volume, target, Time.deltaTime * 0.5f);
         }
 
+        // Main thread: called when HideoutMusicPlaybackOrder changes. While the dedicated hideout
+        // playlist is active inside the hideout, playback is not interrupted; the old playlist is
+        // marked so ParkHideoutPlaylist discards it on exit or source switch and the next visit
+        // rebuilds it with the new order. In every other case (not in hideout, parked, or the menu
+        // music source selected) the hideout playlist is discarded immediately.
+        internal static void OnHideoutPlaybackOrderChanged()
+        {
+            if (Plugin.InHideout && Plugin.HideoutMusicActive)
+            {
+                orderChangeRebuildPending = true;
+                Plugin.LogInfo("藏身处歌单播放方式已变更：不打断当前播放，离开藏身处或切换来源时丢弃旧歌单");
+                return;
+            }
+            Plugin.LogInfo("藏身处歌单播放方式已变更：立即丢弃藏身处歌单，下次进入藏身处按新顺序重建");
+            DiscardHideoutPlaylist();
+        }
+
         // Parks the hideout playlist (on hideout exit or when switching to the menu music source):
         // pauses the channel, cancels the track timer and records the remaining time. The clip list,
         // track cursor and AudioClips are kept; the next hideout visit resumes from the pause point.
-        // Every step is guarded so repeated calls and never-played states are no-ops.
+        // When the playback position was invalidated (audio reset, invalid clip), the track keeps
+        // its index and pending target and the next visit reloads it from the start. Every step is
+        // guarded so repeated calls and never-played states are no-ops.
         private static void ParkHideoutPlaylist()
         {
-            if (Audio.hideoutAudioSource == null)
+            // An order change while playing invalidates the parked playlist: discard it instead of
+            // parking so the next visit rebuilds with the new order. Checked before the source null guard.
+            if (orderChangeRebuildPending)
+            {
+                DiscardHideoutPlaylist();
+                return;
+            }
+            // A position-lost parked playlist is already inert; repeated per-frame park calls keep
+            // pending/currentIndex/parkedPositionLost without stopping or logging again.
+            if (HideoutMusicJukebox.Parked && HideoutMusicJukebox.parkedPositionLost)
+            {
+                HideoutMusicJukebox.CancelTimer();
+                HideoutMusicJukebox.hideoutCalled = false;
+                return;
+            }
+            AudioSource source = Audio.hideoutAudioSource;
+            if (source == null)
             {
                 return;
             }
-            // A user pause inside the hideout is also absorbed as a park at the user's pause position.
-            if (Audio.hideoutAudioSource.isPlaying || HideoutMusicJukebox.UserPaused)
+            int count = HideoutMusicJukebox.Playlist.Count;
+            bool positionLost = HideoutMusicJukebox.pausedPositionLost
+                || HideoutMusicJukebox.parkedPositionLost
+                || HideoutMusicJukebox.pendingPlayIndex >= 0
+                || ((source.isPlaying || HideoutMusicJukebox.UserPaused) && !Plugin.IsClipUsable(source.clip));
+            if (positionLost)
             {
-                if (Audio.hideoutAudioSource.isPlaying)
+                if (HideoutMusicJukebox.pendingPlayIndex < 0)
                 {
-                    Audio.hideoutAudioSource.Pause();
-                    HideoutMusicJukebox.ParkedRemaining = Audio.hideoutAudioSource.clip.length - Audio.hideoutAudioSource.time;
+                    int current = HideoutMusicJukebox.ClampIndex(HideoutMusicJukebox.currentIndex, count);
+                    if (current >= 0)
+                    {
+                        HideoutMusicJukebox.pendingPlayIndex = current;
+                    }
+                }
+                // Do not read remaining time from an unusable clip; the next visit reloads from 0.
+                source.Stop();
+                HideoutMusicJukebox.Parked = true;
+                HideoutMusicJukebox.ParkedRemaining = 0f;
+                HideoutMusicJukebox.parkedPositionLost = true;
+                HideoutMusicJukebox.activePlaying = false;
+                HideoutMusicJukebox.CancelTimer();
+                HideoutMusicJukebox.hideoutCalled = false;
+                HideoutMusicJukebox.ClearUserPauseState();
+                Plugin.LogInfo("藏身处歌单已停靠（播放位置已失效，下次进入藏身处从曲首重新恢复）");
+                return;
+            }
+            // A user pause inside the hideout is also absorbed as a park at the user's pause position.
+            if (source.isPlaying || HideoutMusicJukebox.UserPaused)
+            {
+                if (source.isPlaying)
+                {
+                    source.Pause();
+                    HideoutMusicJukebox.ParkedRemaining = source.clip.length - source.time;
                 }
                 else
                 {
                     HideoutMusicJukebox.ParkedRemaining = HideoutMusicJukebox.UserPausedRemaining;
                 }
                 HideoutMusicJukebox.Parked = true;
-                Plugin.LogSource.LogInfo("藏身处歌单已停靠（剩余 " + HideoutMusicJukebox.ParkedRemaining.ToString("F0") + "s，下次进入藏身处续播）");
+                HideoutMusicJukebox.parkedPositionLost = false;
+                Plugin.LogInfo("藏身处歌单已停靠（剩余 " + HideoutMusicJukebox.ParkedRemaining.ToString("F0") + "s，下次进入藏身处续播）");
             }
+            HideoutMusicJukebox.activePlaying = false;
             HideoutMusicJukebox.CancelTimer();
             HideoutMusicJukebox.hideoutCalled = false;
             HideoutMusicJukebox.ClearUserPauseState();
         }
 
         // Discards the current hideout playlist and all parked/paused state, resetting the loader
-        // flags so the next visit / next frame rebuilds it from scratch.
+        // flags and playback state so the next visit / next frame rebuilds it from scratch.
+        // The retry tracker is intentionally left untouched.
         private static void DiscardHideoutPlaylist()
         {
-            CancelHideoutLoading();
             if (Audio.hideoutAudioSource != null)
             {
                 Audio.hideoutAudioSource.Stop();
@@ -396,113 +492,63 @@ namespace FavoriteMusicPlayer
             HideoutMusicJukebox.ResetPauseState();
             HasStartedLoadingHideoutAudio = false;
             Plugin.HasFinishedLoadingHideoutAudio = false;
-            Plugin.RetireAndClearAudioClips(Plugin.hideoutTrackArray);
-            Plugin.hideoutTrackNamesArray.Clear();
+            orderChangeRebuildPending = false;
+            HideoutMusicJukebox.Playlist.Clear();
         }
 
-        // Discards the current hideout playlist (including parked state) when its length setting changes;
-        // the next hideout visit builds a new playlist with the new length.
-        internal static void ResetHideoutPlaylist()
-        {
-            DiscardHideoutPlaylist();
-            Plugin.LogSource.LogInfo("藏身处歌单长度已修改：停靠的歌单已丢弃，下次进入藏身处按新长度重建");
-        }
-
-        // Prepares the hideout playlist clips once when entering the hideout with the hideout playlist source.
+        // Prepares the hideout path playlist once when entering the hideout with the hideout playlist source.
         private void PrepareHideoutAudioClips()
         {
             if (!HasStartedLoadingHideoutAudio)
             {
                 HasStartedLoadingHideoutAudio = true;
-                CancelHideoutLoading();
-                hideoutLoadCts = new CancellationTokenSource();
-                LoadHideoutMusicClips();
+                BuildHideoutPlaylist();
             }
         }
 
-        private async void LoadHideoutMusicClips()
+        private void BuildHideoutPlaylist()
         {
-            int generation = hideoutGeneration;
-            CancellationToken token = hideoutLoadCts != null ? hideoutLoadCts.Token : CancellationToken.None;
-            float totalLength = 0f;
+            // This build uses the current HideoutMusicPlaybackOrder setting, so any pending
+            // rebuild marker from the previous order is obsolete.
+            orderChangeRebuildPending = false;
             Plugin.HasFinishedLoadingHideoutAudio = false;
-            Plugin.RetireAndClearAudioClips(Plugin.hideoutTrackArray);
-            Plugin.hideoutTrackNamesArray.Clear();
-            List<string> tracksToPlay = new List<string>(Plugin.hideoutTrackList);
-            if (Plugin.IsNullOrEmpty(tracksToPlay))
+            HideoutMusicJukebox.CancelTimer();
+            HideoutMusicJukebox.ResetPauseState();
+            List<string> candidates = new List<string>(Plugin.hideoutTrackList);
+            if (Plugin.IsNullOrEmpty(candidates))
             {
-                Plugin.LogSource.LogWarning("藏身处歌单为空（HideoutMusic 文件夹没有音频文件），藏身处内不播放音乐。文件夹位置见启动日志。");
-                if (IsHideoutLoadValid(generation, token))
-                {
-                    Plugin.HasFinishedLoadingHideoutAudio = true;
-                }
+                HideoutMusicJukebox.Playlist.Clear();
+                Plugin.LogWarning("藏身处歌单为空（HideoutMusic 文件夹没有音频文件），藏身处内不播放音乐。文件夹位置见启动日志。");
+                Plugin.HasFinishedLoadingHideoutAudio = true;
                 return;
             }
-            float targetLength = 60f * Plugin.HideoutMusicLength.Value;
-            Plugin.LogSource.LogInfo("藏身处歌单加载开始（目标长度 " + Plugin.HideoutMusicLength.Value + " 分钟，候选 " + tracksToPlay.Count + " 首）");
-            List<AudioClip> loadedClips = new List<AudioClip>();
-            List<string> loadedNames = new List<string>();
-            // do-while loads at least one track (playlist length 0 means one random track, same as the menu playlist).
-            do
+            Plugin.EPlaylistOrder order = Plugin.HideoutMusicPlaybackOrder.Value;
+            HideoutMusicJukebox.Playlist.Reset(candidates, order);
+            HideoutMusicJukebox.BeginNewPlaylistGeneration();
+            Plugin.LogInfo("藏身处歌单已生成（" + HideoutMusicJukebox.Playlist.Count + " 首，按需加载，播放方式=" + Plugin.GetPlaybackOrderDisplayName(order) + "）");
+            if (HideoutMusicJukebox.Playlist.Count > 0)
             {
-                if (!IsHideoutLoadValid(generation, token))
-                {
-                    Plugin.DestroyAudioClips(loadedClips);
-                    return;
-                }
-                int nextRandom = Plugin.rand.Next(tracksToPlay.Count);
-                string track = tracksToPlay[nextRandom];
-                string trackName = Path.GetFileName(track);
-                AudioClip unityAudioClip = await Plugin.AsyncRequestAudioClip(track, token);
-                if (!IsHideoutLoadValid(generation, token))
-                {
-                    if (unityAudioClip != null)
-                    {
-                        UnityEngine.Object.Destroy(unityAudioClip);
-                    }
-                    Plugin.DestroyAudioClips(loadedClips);
-                    return;
-                }
-                if (unityAudioClip == null || !Plugin.IsClipUsable(unityAudioClip))
-                {
-                    if (unityAudioClip != null)
-                    {
-                        UnityEngine.Object.Destroy(unityAudioClip);
-                        Plugin.LogSource.LogWarning("藏身处歌单曲目音频数据已失效，跳过: " + trackName);
-                    }
-                    tracksToPlay.Remove(track);
-                    continue;
-                }
-                loadedClips.Add(unityAudioClip);
-                loadedNames.Add(trackName);
-                tracksToPlay.Remove(track);
-                totalLength += unityAudioClip.length;
-                Plugin.LogSource.LogInfo(trackName + " has been loaded and added to hideout playlist");
-            } while ((totalLength < targetLength) && (!Plugin.IsNullOrEmpty(tracksToPlay)));
-            if (!IsHideoutLoadValid(generation, token))
-            {
-                Plugin.DestroyAudioClips(loadedClips);
-                return;
+                Plugin.LogInfo("藏身处歌单顺序: " + HideoutMusicJukebox.Playlist.GetOrderDescription());
             }
-            Plugin.RetireAndClearAudioClips(Plugin.hideoutTrackArray);
-            Plugin.hideoutTrackArray.AddRange(loadedClips);
-            Plugin.hideoutTrackNamesArray.Clear();
-            Plugin.hideoutTrackNamesArray.AddRange(loadedNames);
             Plugin.HasFinishedLoadingHideoutAudio = true;
+            int count = HideoutMusicJukebox.Playlist.Count;
+            int next = count > 1 ? HideoutMusicJukebox.Playlist.FindNextPlayable(1) : 0;
+            HideoutMusicJukebox.Playlist.SetWindow(0, next);
+            HideoutMusicJukebox.Playlist.GetOrStartLoad(0, prewarm: true);
+            if (next > 0)
+            {
+                HideoutMusicJukebox.Playlist.GetOrStartLoad(next, prewarm: true);
+            }
         }
 
         // ============ 局内音乐 ============
 
-        private async void LoadAmbientSoundtrackClips(int generation, CancellationToken token)
+        private void BuildAmbientSoundtrackPlaylist()
         {
-            float totalLength = 0f;
             Plugin.HasFinishedLoadingAudio = false;
-            Plugin.RetireAndClearAudioClips(Plugin.ambientTrackArray);
-            Plugin.ambientTrackNamesArray.Clear();
             List<string> tracksToPlay = new List<string>();
-            float targetLength = 60f * Plugin.SoundtrackLength.Value;
             string location = Singleton<GameWorld>.Instance.MainPlayer.Location;
-            Plugin.LogSource.LogInfo("Map is " + location + ".");
+            Plugin.LogInfo("Map is " + location + ".");
 
             // Case-insensitive map lookup; unknown maps fall back to the default playlist.
             string[] mapTracks = Array.Empty<string>();
@@ -512,7 +558,7 @@ namespace FavoriteMusicPlayer
             }
             else
             {
-                Plugin.LogSource.LogWarning("未识别的地图 ID \"" + location + "\"，使用默认歌单。");
+                Plugin.LogWarning("未识别的地图 ID \"" + location + "\"，使用默认歌单。");
             }
 
             if (Plugin.IsNullOrEmpty(mapTracks) || Plugin.SoundtrackPlaylist.Value == Plugin.ESoundtrackPlaylist.DefaultPlaylistOnly)
@@ -528,112 +574,294 @@ namespace FavoriteMusicPlayer
             {
                 tracksToPlay.AddRange(mapTracks);
             }
-            List<AudioClip> loadedClips = new List<AudioClip>();
-            List<string> loadedNames = new List<string>();
-            while ((totalLength < targetLength) && (!Plugin.IsNullOrEmpty(tracksToPlay)))
+            // Combined tracks are merged into one list above before ordering, so Sequential sorts
+            // default and map tracks together.
+            Plugin.EPlaylistOrder order = Plugin.AmbientSoundtrackPlaybackOrder.Value;
+            SoundtrackJukebox.Playlist.Reset(tracksToPlay, order);
+            SoundtrackJukebox.BeginNewPlaylistGeneration();
+            if (SoundtrackJukebox.Playlist.Count == 0)
             {
-                if (!IsRaidLoadValid(generation, token))
-                {
-                    Plugin.DestroyAudioClips(loadedClips);
-                    return;
-                }
-                int nextRandom = Plugin.rand.Next(tracksToPlay.Count);
-                string track = tracksToPlay[nextRandom];
-                string trackName = Path.GetFileName(track);
-                AudioClip unityAudioClip = await Plugin.AsyncRequestAudioClip(track, token);
-                if (!IsRaidLoadValid(generation, token))
-                {
-                    if (unityAudioClip != null)
-                    {
-                        UnityEngine.Object.Destroy(unityAudioClip);
-                    }
-                    Plugin.DestroyAudioClips(loadedClips);
-                    return;
-                }
-                if (unityAudioClip == null || !Plugin.IsClipUsable(unityAudioClip))
-                {
-                    if (unityAudioClip != null)
-                    {
-                        UnityEngine.Object.Destroy(unityAudioClip);
-                        Plugin.LogSource.LogWarning("环境歌单曲目音频数据已失效，跳过: " + trackName);
-                    }
-                    tracksToPlay.Remove(track);
-                    continue;
-                }
-                loadedClips.Add(unityAudioClip);
-                loadedNames.Add(trackName);
-                tracksToPlay.Remove(track);
-                // Adding the length of each track to totalLength makes sure that the mod loads the minimum number of random tracks to meet the target length.
-                totalLength += unityAudioClip.length;
-                Plugin.LogSource.LogInfo(trackName + " has been loaded and added to playlist");
-            }
-            if (!IsRaidLoadValid(generation, token))
-            {
-                Plugin.DestroyAudioClips(loadedClips);
+                Plugin.LogInfo("环境音乐歌单为空（无可用音频文件）");
                 return;
             }
-            Plugin.RetireAndClearAudioClips(Plugin.ambientTrackArray);
-            Plugin.ambientTrackArray.AddRange(loadedClips);
-            Plugin.ambientTrackNamesArray.Clear();
-            Plugin.ambientTrackNamesArray.AddRange(loadedNames);
-            Plugin.HasFinishedLoadingAudio = true;
+            Plugin.LogInfo("环境歌单已生成（" + SoundtrackJukebox.Playlist.Count + " 首，按需加载，播放方式=" + Plugin.GetPlaybackOrderDisplayName(order) + "）");
+            if (SoundtrackJukebox.Playlist.Count > 0)
+            {
+                Plugin.LogInfo("环境音乐歌单顺序: " + SoundtrackJukebox.Playlist.GetOrderDescription());
+            }
+            if (!Plugin.AmbientMusicEnabled.Value)
+            {
+                Plugin.LogInfo("环境音乐已关闭，仅生成环境路径歌单，不加载音频");
+                return;
+            }
+            int count = SoundtrackJukebox.Playlist.Count;
+            int next = count > 1 ? SoundtrackJukebox.Playlist.FindNextPlayable(1) : 0;
+            SoundtrackJukebox.Playlist.SetWindow(0, next);
+            SoundtrackJukebox.Playlist.GetOrStartLoad(0, prewarm: true);
+            if (next > 0)
+            {
+                SoundtrackJukebox.Playlist.GetOrStartLoad(next, prewarm: true);
+            }
         }
 
         private void CombatLerp()
         {
-            Audio.AdjustVolume(Audio.combatAudioSource, Mathf.Lerp(0f, Plugin.combatMusicVolume, Plugin.lerp));
+            // 战斗音乐声道只在启用战斗音乐时调整音量；环境音乐与出生音乐始终按战斗渐变值缩放。
+            if (Plugin.CombatMusicEnabled.Value && Audio.combatAudioSource != null)
+            {
+                Audio.AdjustVolume(Audio.combatAudioSource, Mathf.Lerp(0f, Plugin.combatMusicVolume, Plugin.lerp));
+            }
             Audio.AdjustVolume(Audio.soundtrackAudioSource, Mathf.Lerp(Plugin.soundtrackVolume, Plugin.AmbientCombatMultiplier.Value * Plugin.soundtrackVolume, Plugin.lerp));
             Audio.AdjustVolume(Audio.spawnAudioSource, Mathf.Lerp(Plugin.spawnMusicVolume, Plugin.AmbientCombatMultiplier.Value * Plugin.spawnMusicVolume, Plugin.lerp));
         }
 
-        private void CombatMusic()
+        // 战斗音乐关闭但未停用战斗状态影响时，沿用战斗计时器与淡入淡出推进渐变，
+        // 只调整环境音乐与出生音乐音量，不播放战斗音乐。
+        private void CombatStateLerpWithoutMusic()
         {
-            // Combat playback is only allowed after the full combat playlist has loaded for this raid.
-            if (!combatMusicReady || Audio.combatAudioSource == null || Audio.combatAudioSource.clip == null
-                || Plugin.IsNullOrEmpty(combatMusicClipList) || !Plugin.IsClipUsable(Audio.combatAudioSource.clip))
+            if (Plugin.lerp < 0f)
             {
-                return;
+                Plugin.lerp = 0f;
             }
-            if (Plugin.combatTimer > 0)
+            if (Plugin.combatTimer > 0f)
             {
-                if (!Audio.combatAudioSource.isPlaying && Audio.combatAudioSource.loop == false)
+                // 启用战斗音乐时 lerp 可能单次超过 1，先限制上限避免插值超出目标倍率。
+                if (Plugin.lerp > 1f)
                 {
-                    Audio.combatAudioSource.loop = true;
-                    Audio.combatAudioSource.Play();
+                    Plugin.lerp = 1f;
                 }
-                if (Plugin.lerp <= 1)
+                CombatLerp();
+                if (Plugin.lerp < 1f)
                 {
-                    CombatLerp();
                     Plugin.lerp += Time.deltaTime / Plugin.CombatInFader.Value;
+                    if (Plugin.lerp > 1f)
+                    {
+                        Plugin.lerp = 1f;
+                    }
                 }
                 Plugin.combatTimer -= Time.deltaTime;
             }
-            // When the combat timer runs out, the AudioSource will only stop playing once it's done fading out.
-            // If the player re-enters combat in the middle of fading out, the music will smoothly fade back in from the volume it faded out to.
-            else if (Plugin.combatTimer <= 0)
+            else if (Plugin.lerp > 0f)
             {
-                if (Audio.combatAudioSource.isPlaying)
+                if (Plugin.lerp > 1f)
                 {
-                    Plugin.combatTimer = 0f;
-                    CombatLerp();
-                    Plugin.lerp -= Time.deltaTime / Plugin.CombatOutFader.Value;
-                    if (Plugin.lerp <= 0)
-                    {
-                        Audio.combatAudioSource.loop = false;
-                        Audio.combatAudioSource.Stop();
-                        // The combat AudioSource's clip will be randomly selected each time the combat music stops
-                        AudioClip nextCombatClip = combatMusicClipList[Plugin.rand.Next(combatMusicClipList.Count)];
-                        if (Plugin.IsClipUsable(nextCombatClip))
-                        {
-                            Audio.combatAudioSource.clip = nextCombatClip;
-                        }
-                        else
-                        {
-                            Audio.combatAudioSource.clip = null;
-                        }
-                    }
+                    Plugin.lerp = 1f;
+                }
+                Plugin.combatTimer = 0f;
+                CombatLerp();
+                Plugin.lerp -= Time.deltaTime / Plugin.CombatOutFader.Value;
+                if (Plugin.lerp <= 0f)
+                {
+                    Plugin.lerp = 0f;
                 }
             }
+        }
+
+        private void CombatMusic()
+        {
+            if (!Plugin.CombatMusicEnabled.Value)
+            {
+                AudioSource disabledSource = Audio.combatAudioSource;
+                if (disabledSource != null)
+                {
+                    if (disabledSource.loop)
+                    {
+                        disabledSource.loop = false;
+                    }
+                    if (disabledSource.isPlaying)
+                    {
+                        disabledSource.Stop();
+                    }
+                    if (disabledSource.clip != null)
+                    {
+                        disabledSource.clip = null;
+                    }
+                }
+                // 保留已加载的战斗曲目列表以便中途重新开启后恢复；列表为空时 ready 与失败状态失效。
+                if (Plugin.IsNullOrEmpty(combatMusicClipList))
+                {
+                    combatMusicReady = false;
+                    ResetCombatRetryState();
+                }
+                if (Plugin.CombatMusicOffDisablesCombatEffect.Value)
+                {
+                    Plugin.lerp = 0f;
+                    Plugin.combatTimer = 0f;
+                    return;
+                }
+                CombatStateLerpWithoutMusic();
+                return;
+            }
+            if (Plugin.lerp < 0f)
+            {
+                Plugin.lerp = 0f;
+            }
+            AudioSource combatSource = Audio.combatAudioSource;
+            if (Plugin.combatTimer > 0f)
+            {
+                // Starting the combat track never blocks the combat timer or the lerp progression:
+                // the ambient/spawn ducking still applies when no clip is playable yet.
+                if (combatSource != null && !combatSource.isPlaying)
+                {
+                    TryStartCombatMusic(combatSource);
+                }
+                if (Plugin.lerp > 1f)
+                {
+                    Plugin.lerp = 1f;
+                }
+                CombatLerp();
+                if (Plugin.lerp < 1f)
+                {
+                    Plugin.lerp += Time.deltaTime / Plugin.CombatInFader.Value;
+                    if (Plugin.lerp > 1f)
+                    {
+                        Plugin.lerp = 1f;
+                    }
+                }
+                Plugin.combatTimer -= Time.deltaTime;
+                return;
+            }
+            // When the combat timer runs out, the AudioSource will only stop playing once it's done fading out.
+            // If the player re-enters combat in the middle of fading out, the music will smoothly fade back in from the volume it faded out to.
+            Plugin.combatTimer = 0f;
+            bool sourcePlaying = combatSource != null && combatSource.isPlaying;
+            if (!sourcePlaying && Plugin.lerp <= 0f)
+            {
+                Plugin.lerp = 0f;
+                return;
+            }
+            if (Plugin.lerp > 1f)
+            {
+                Plugin.lerp = 1f;
+            }
+            CombatLerp();
+            Plugin.lerp -= Time.deltaTime / Plugin.CombatOutFader.Value;
+            if (Plugin.lerp <= 0f)
+            {
+                Plugin.lerp = 0f;
+                if (sourcePlaying)
+                {
+                    combatSource.loop = false;
+                    combatSource.Stop();
+                    // The combat AudioSource's clip will be randomly selected each time the combat music stops
+                    combatSource.clip = PickNextCombatClip();
+                }
+            }
+        }
+
+        // Starts the combat source for an active combat state. A failed streaming startup is
+        // treated as that single track failing: the track is skipped, the next usable track is
+        // selected and the next startup attempt waits for a short cooldown. When every usable
+        // track has failed, the failure marks are cleared so the playlist rotates again instead
+        // of staying silent for the rest of the raid.
+        private void TryStartCombatMusic(AudioSource source)
+        {
+            if (source == null)
+            {
+                return;
+            }
+            if (!combatMusicReady || Plugin.IsNullOrEmpty(combatMusicClipList))
+            {
+                source.loop = false;
+                return;
+            }
+            if (Time.unscaledTime < nextCombatPlayAttemptTime)
+            {
+                source.loop = false;
+                return;
+            }
+            if (source.clip == null || !Plugin.IsClipUsable(source.clip) || failedCombatClips.Contains(source.clip))
+            {
+                source.clip = PickNextCombatClip();
+            }
+            if (source.clip == null)
+            {
+                source.loop = false;
+                return;
+            }
+            AudioClip clip = source.clip;
+            // Only the first failed startup of a clip in a rotation writes the detailed error;
+            // later cooldown retries rely on the one-time warning below.
+            bool firstFailure = !combatFailureLoggedClips.Contains(clip);
+            if (StreamingAudio.PrepareForPlay(clip, logFailure: firstFailure))
+            {
+                nextCombatPlayAttemptTime = 0f;
+                source.loop = true;
+                source.Play();
+                return;
+            }
+            failedCombatClips.Add(clip);
+            if (combatFailureLoggedClips.Add(clip))
+            {
+                Plugin.LogWarning("战斗音乐流式播放启动失败，跳过: " + clip.name);
+            }
+            source.loop = false;
+            source.clip = null;
+            nextCombatPlayAttemptTime = Time.unscaledTime + CombatPlayRetryDelaySeconds;
+            source.clip = PickNextCombatClip();
+        }
+
+        // Picks a random usable combat clip that has not failed startup. Failed tracks are not
+        // picked again until every usable track has failed; then the marks are cleared for a new
+        // rotation so transient failures can recover.
+        private AudioClip PickNextCombatClip()
+        {
+            if (Plugin.IsNullOrEmpty(combatMusicClipList))
+            {
+                return null;
+            }
+            int usableCount = 0;
+            int availableCount = 0;
+            for (int i = 0; i < combatMusicClipList.Count; i++)
+            {
+                AudioClip clip = combatMusicClipList[i];
+                if (!Plugin.IsClipUsable(clip))
+                {
+                    continue;
+                }
+                usableCount++;
+                if (!failedCombatClips.Contains(clip))
+                {
+                    availableCount++;
+                }
+            }
+            if (usableCount == 0)
+            {
+                return null;
+            }
+            if (availableCount == 0)
+            {
+                failedCombatClips.Clear();
+                if (!combatAllFailedWarned)
+                {
+                    combatAllFailedWarned = true;
+                    Plugin.LogWarning("战斗音乐所有曲目启动失败，稍后轮换重试");
+                }
+                availableCount = usableCount;
+            }
+            int pick = Plugin.rand.Next(availableCount);
+            for (int i = 0; i < combatMusicClipList.Count; i++)
+            {
+                AudioClip clip = combatMusicClipList[i];
+                if (!Plugin.IsClipUsable(clip) || failedCombatClips.Contains(clip))
+                {
+                    continue;
+                }
+                if (pick == 0)
+                {
+                    return clip;
+                }
+                pick--;
+            }
+            return null;
+        }
+
+        private void ResetCombatRetryState()
+        {
+            failedCombatClips.Clear();
+            combatFailureLoggedClips.Clear();
+            nextCombatPlayAttemptTime = 0f;
+            combatAllFailedWarned = false;
         }
 
         private void VolumeSetter()
@@ -663,12 +891,14 @@ namespace FavoriteMusicPlayer
             // Each in-raid AudioSource volume = configured volume * indoor multiplier * headset multiplier.
             environmentDict[EnvironmentType.Indoor] = Plugin.IndoorMultiplier.Value;
 
-            Plugin.soundtrackVolume = Plugin.SoundtrackVolume.Value * environmentDict[mainPlayer.Environment] * Plugin.headsetMultiplier;
+            Plugin.soundtrackVolume = Plugin.GetAmbientMusicBaseVolume(mainPlayer.Location) * environmentDict[mainPlayer.Environment] * Plugin.headsetMultiplier;
             Plugin.spawnMusicVolume = Plugin.SpawnMusicVolume.Value * environmentDict[mainPlayer.Environment] * Plugin.headsetMultiplier;
             Plugin.combatMusicVolume = Plugin.CombatMusicVolume.Value * environmentDict[mainPlayer.Environment] * Plugin.headsetMultiplier;
 
-            // Checking whether the combat source is playing lets CombatLerp keep adjusting the ambient and spawn sources.
-            if (!Audio.combatAudioSource.isPlaying)
+            // 战斗声道播放中，或战斗状态正在驱动音量渐变时，由 CombatLerp 负责环境/出生音量，避免此处覆盖。
+            bool combatMusicPlaying = Audio.combatAudioSource != null && Audio.combatAudioSource.isPlaying;
+            bool combatStateDrivesVolumes = combatMusicPlaying || Plugin.lerp > 0f;
+            if (!combatStateDrivesVolumes)
             {
                 Audio.AdjustVolume(Audio.soundtrackAudioSource, Plugin.soundtrackVolume);
                 Audio.AdjustVolume(Audio.spawnAudioSource, Plugin.spawnMusicVolume);
@@ -716,14 +946,14 @@ namespace FavoriteMusicPlayer
             {
                 return;
             }
-            bool invalid = Plugin.AnyClipUnusable(Plugin.ambientTrackArray)
+            bool invalid = SoundtrackJukebox.Playlist.AnyLoadedClipUnusable()
                 || Plugin.AnyClipUnusable(combatMusicClipList)
                 || (spawnTrackClip != null && !Plugin.IsClipUsable(spawnTrackClip));
             if (!invalid)
             {
                 return;
             }
-            Plugin.LogSource.LogWarning("局内音乐音频数据已失效，重新加载本局音乐");
+            Plugin.LogWarning("局内音乐音频数据已失效，重新加载本局音乐");
             raidGeneration++;
             CancelRaidLoading();
             SoundtrackJukebox.ResetState();
@@ -736,11 +966,15 @@ namespace FavoriteMusicPlayer
             if (!HasStartedLoadingAudio)
             {
                 HasStartedLoadingAudio = true;
+                // 环境歌单可提前在后台预加载，但必须等出生曲目的加载/判定完成后才允许环境音乐开始播放，避免两路音乐重叠。
+                Plugin.HasFinishedLoadingAudio = false;
                 // Reset combat/spawn state before any await so a new raid never inherits stale
                 // clips, timers or a combat source left looping by the previous raid.
                 Plugin.combatTimer = 0f;
                 Plugin.lerp = 0f;
                 combatMusicReady = false;
+                ResetCombatRetryState();
+                soundtrackDisabledCleanupDone = false;
                 AudioClip oldSpawnTrackClip = spawnTrackClip;
                 spawnTrackClip = null;
                 spawnTrackHasPlayed = false;
@@ -761,62 +995,97 @@ namespace FavoriteMusicPlayer
                     && Plugin.HasMapSpecificAudio;
                 if (hasDefaultTracks || usesMapTracks)
                 {
-                    LoadAmbientSoundtrackClips(generation, token);
+                    BuildAmbientSoundtrackPlaylist();
                 }
                 else
                 {
-                    Plugin.HasFinishedLoadingAudio = true;
-                    Plugin.LogSource.LogInfo("环境音乐文件夹为空（默认歌单与地图歌单均无音频），跳过环境歌单加载");
+                    Plugin.LogInfo("环境音乐文件夹为空（默认歌单与地图歌单均无音频），跳过环境歌单加载");
                 }
 
                 // Decode the death/extract result track in the background so raid end never blocks the main thread.
                 RaidEndMusicPatch.PrepareForRaid(token);
 
-                if (!Plugin.IsNullOrEmpty(Plugin.spawnTrackList))
+                if (!Plugin.SpawnMusicEnabled.Value)
+                {
+                    spawnTrackHasPlayed = true;
+                    Plugin.LogInfo("出生音乐已关闭，跳过出生曲目加载");
+                }
+                else if (!Plugin.IsNullOrEmpty(Plugin.spawnTrackList))
                 {
                     // Lazy load: pick one random spawn track and load only that file.
                     string spawnTrack = Plugin.spawnTrackList[Plugin.rand.Next(Plugin.spawnTrackList.Count)];
-                    AudioClip spawnClip = await Plugin.AsyncRequestAudioClip(spawnTrack, token);
+                    AudioClip spawnClip = await Plugin.AsyncRequestStreamingClip(spawnTrack, token);
                     if (!IsRaidLoadValid(generation, token))
                     {
                         if (spawnClip != null)
                         {
+                            StreamingAudio.ForgetClip(spawnClip);
                             UnityEngine.Object.Destroy(spawnClip);
                         }
                         return;
                     }
-                    if (spawnClip != null && !Plugin.IsClipUsable(spawnClip))
+                    if (!Plugin.SpawnMusicEnabled.Value)
                     {
-                        UnityEngine.Object.Destroy(spawnClip);
-                        Plugin.LogSource.LogWarning("出生音乐音频数据已失效: " + Path.GetFileName(spawnTrack));
-                        spawnClip = null;
-                    }
-                    spawnTrackClip = spawnClip;
-                    spawnTrackHasPlayed = false;
-                    if (spawnClip != null)
-                    {
-                        Plugin.LogSource.LogInfo("懒加载出生音乐: " + Path.GetFileName(spawnTrack));
+                        // 加载期间出生音乐被关闭：丢弃刚加载的曲目，不保存到出生声道。
+                        if (spawnClip != null)
+                        {
+                            StreamingAudio.ForgetClip(spawnClip);
+                            UnityEngine.Object.Destroy(spawnClip);
+                        }
+                        spawnTrackClip = null;
+                        spawnTrackHasPlayed = true;
+                        Plugin.LogInfo("出生音乐已关闭，丢弃已加载的出生曲目");
                     }
                     else
                     {
-                        Plugin.LogSource.LogWarning("出生音乐加载失败: " + Path.GetFileName(spawnTrack));
+                        if (spawnClip != null && !Plugin.IsClipUsable(spawnClip))
+                        {
+                            StreamingAudio.ForgetClip(spawnClip);
+                            UnityEngine.Object.Destroy(spawnClip);
+                            Plugin.LogWarning("出生音乐音频数据已失效: " + Path.GetFileName(spawnTrack));
+                            spawnClip = null;
+                        }
+                        spawnTrackClip = spawnClip;
+                        spawnTrackHasPlayed = false;
+                        if (spawnClip != null)
+                        {
+                            Plugin.LogInfo("懒加载出生音乐: " + Path.GetFileName(spawnTrack));
+                        }
+                        else
+                        {
+                            Plugin.LogWarning("出生音乐加载失败: " + Path.GetFileName(spawnTrack));
+                        }
                     }
                 }
                 if (!IsRaidLoadValid(generation, token))
                 {
                     return;
                 }
-                if (!Plugin.IsNullOrEmpty(Plugin.combatMusicTrackList))
+                // 出生曲目加载/判定已完成，放开环境音乐播放门闩。
+                Plugin.HasFinishedLoadingAudio = true;
+                if (!Plugin.CombatMusicEnabled.Value)
                 {
-                    Plugin.LogSource.LogWarning("Load music to combat");
+                    // 进局时关闭战斗音乐则本局不加载战斗曲目，保持 ready=false，局内重新开启需下一局生效。
+                    combatMusicReady = false;
+                    ResetCombatRetryState();
+                    if (Audio.combatAudioSource != null)
+                    {
+                        Audio.combatAudioSource.clip = null;
+                    }
+                    Plugin.LogInfo("战斗音乐已关闭，跳过战斗曲目加载");
+                }
+                else if (!Plugin.IsNullOrEmpty(Plugin.combatMusicTrackList))
+                {
+                    Plugin.LogWarning("Load music to combat");
                     List<AudioClip> loadedClips = new List<AudioClip>();
                     foreach (var track in Plugin.combatMusicTrackList)
                     {
-                        AudioClip clip = await Plugin.AsyncRequestAudioClip(track, token);
+                        AudioClip clip = await Plugin.AsyncRequestStreamingClip(track, token);
                         if (!IsRaidLoadValid(generation, token))
                         {
                             if (clip != null)
                             {
+                                StreamingAudio.ForgetClip(clip);
                                 UnityEngine.Object.Destroy(clip);
                             }
                             Plugin.DestroyAudioClips(loadedClips);
@@ -826,8 +1095,9 @@ namespace FavoriteMusicPlayer
                         {
                             if (!Plugin.IsClipUsable(clip))
                             {
+                                StreamingAudio.ForgetClip(clip);
                                 UnityEngine.Object.Destroy(clip);
-                                Plugin.LogSource.LogWarning("战斗音乐音频数据已失效，跳过: " + Path.GetFileName(track));
+                                Plugin.LogWarning("战斗音乐音频数据已失效，跳过: " + Path.GetFileName(track));
                                 continue;
                             }
                             loadedClips.Add(clip);
@@ -842,43 +1112,103 @@ namespace FavoriteMusicPlayer
                     {
                         Plugin.RetireAndClearAudioClips(combatMusicClipList);
                         combatMusicClipList.AddRange(loadedClips);
-                        AudioClip initialCombatClip = combatMusicClipList[Plugin.rand.Next(combatMusicClipList.Count)];
-                        Audio.combatAudioSource.clip = initialCombatClip;
-                        combatMusicReady = Plugin.IsClipUsable(initialCombatClip);
-                        Plugin.LogSource.LogWarning(combatMusicReady
-                            ? $"Music in combat loaded! {initialCombatClip.length}"
-                            : "战斗音乐音频数据失效，等待重新加载");
+                        ResetCombatRetryState();
+                        AudioClip initialCombatClip = PickNextCombatClip();
+                        if (initialCombatClip != null)
+                        {
+                            Audio.combatAudioSource.clip = initialCombatClip;
+                            combatMusicReady = true;
+                            Plugin.LogWarning($"Music in combat loaded! {initialCombatClip.length}");
+                        }
+                        else
+                        {
+                            Audio.combatAudioSource.clip = null;
+                            combatMusicReady = false;
+                            Plugin.LogWarning("战斗音乐音频数据失效，等待重新加载");
+                        }
                     }
                     else
                     {
                         combatMusicReady = false;
                         Audio.combatAudioSource.clip = null;
                         Plugin.RetireAndClearAudioClips(combatMusicClipList);
-                        Plugin.LogSource.LogWarning("战斗音乐加载失败：没有可用曲目，本局不播放战斗音乐");
+                        ResetCombatRetryState();
+                        Plugin.LogWarning("战斗音乐加载失败：没有可用曲目，本局不播放战斗音乐");
                     }
                 }
             }
         }
 
+        // Releases the ambient channel's loaded clips, prewarm flags and decoder sessions when
+        // ambient music is turned off mid-raid. The path playlist and order are kept so turning
+        // the switch back on resumes lazy loading; only the ambient channel is touched.
+        private void MaintainAmbientChannelCleanup()
+        {
+            if (Plugin.AmbientMusicEnabled.Value)
+            {
+                soundtrackDisabledCleanupDone = false;
+                return;
+            }
+            if (soundtrackDisabledCleanupDone)
+            {
+                return;
+            }
+            soundtrackDisabledCleanupDone = true;
+            if (Audio.soundtrackAudioSource != null)
+            {
+                Audio.soundtrackAudioSource.Stop();
+                Audio.soundtrackAudioSource.clip = null;
+            }
+            SoundtrackJukebox.Playlist.SetWindow(-1, -1);
+            SoundtrackJukebox.Playlist.DropLoadedClips(preserveFailures: true);
+            Plugin.LogInfo("环境音乐已关闭，已释放环境歌单缓存与预热状态");
+        }
+
         private void PlaySpawnMusic()
         {
+            if (!Plugin.SpawnMusicEnabled.Value)
+            {
+                if (Audio.spawnAudioSource != null)
+                {
+                    if (Audio.spawnAudioSource.isPlaying)
+                    {
+                        Audio.spawnAudioSource.Stop();
+                    }
+                    Audio.spawnAudioSource.clip = null;
+                }
+                if (spawnTrackClip != null)
+                {
+                    Plugin.RetireAudioClip(spawnTrackClip);
+                    spawnTrackClip = null;
+                }
+                spawnTimerActive = false;
+                spawnTrackHasPlayed = true;
+                return;
+            }
             if (!spawnTrackHasPlayed && spawnTrackClip != null)
             {
                 if (!Plugin.IsClipUsable(spawnTrackClip))
                 {
-                    Plugin.LogSource.LogWarning("出生音乐音频数据已失效，跳过播放并等待重新加载");
+                    Plugin.LogWarning("出生音乐音频数据已失效，跳过播放并等待重新加载");
                     return;
                 }
                 Audio.spawnAudioSource.clip = spawnTrackClip;
-                Plugin.LogSource.LogInfo("spawnAudioSource.clip assigned (lazy loaded)");
+                Plugin.LogInfo("spawnAudioSource.clip assigned (lazy loaded)");
+                if (!StreamingAudio.PrepareForPlay(spawnTrackClip))
+                {
+                    Plugin.LogWarning("出生音乐流式播放启动失败，跳过: " + spawnTrackClip.name);
+                    spawnTrackHasPlayed = true;
+                    spawnTimerActive = false;
+                    return;
+                }
                 Audio.spawnAudioSource.Play();
-                Plugin.LogSource.LogInfo("spawnAudioSource playing (volume=" + Audio.spawnAudioSource.volume.ToString("F2") + ")");
+                Plugin.LogInfo("spawnAudioSource playing (volume=" + Audio.spawnAudioSource.volume.ToString("F2") + ")");
                 float spawnClipLength = spawnTrackClip.length;
                 if (Plugin.SpawnMusicMaxLength.Value > 0f && spawnClipLength > Plugin.SpawnMusicMaxLength.Value)
                 {
                     spawnTimerActive = true;
                     spawnEndTime = Time.time + Plugin.SpawnMusicMaxLength.Value;
-                    Plugin.LogSource.LogInfo("出生音乐限时 " + Plugin.SpawnMusicMaxLength.Value.ToString("F0") + "s（曲长 " + spawnClipLength.ToString("F0") + "s）");
+                    Plugin.LogInfo("出生音乐限时 " + Plugin.SpawnMusicMaxLength.Value.ToString("F0") + "s（曲长 " + spawnClipLength.ToString("F0") + "s）");
                 }
                 spawnTrackHasPlayed = true;
             }
@@ -897,7 +1227,7 @@ namespace FavoriteMusicPlayer
             {
                 Audio.spawnAudioSource.Stop();
                 spawnTimerActive = false;
-                Plugin.LogSource.LogInfo("出生音乐限时结束，已停止（环境音乐将随之开始）");
+                Plugin.LogInfo("出生音乐限时结束，已停止（环境音乐将随之开始）");
             }
             else if (remaining < 2f)
             {
