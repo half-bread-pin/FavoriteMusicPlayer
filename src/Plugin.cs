@@ -21,7 +21,7 @@ namespace FavoriteMusicPlayer
     // FavoriteMusicPlayer: a BepInEx client plugin that replaces and supplements the game's menu, raid
     // and hideout music with user-supplied audio files, adds a jukebox, combat-reactive music transitions
     // and per-category playback duration limits.
-    [BepInPlugin("com.halfbreadpin.favoritemusicplayer", "FavoriteMusicPlayer", "2.0.0")]
+    [BepInPlugin("com.halfbreadpin.favoritemusicplayer", "FavoriteMusicPlayer", "2.1.0")]
     [BepInDependency("com.sptushonka.core")]
     public class Plugin : BasePlugin
     {
