@@ -111,7 +111,7 @@ dotnet build FavoriteMusicPlayer.csproj -c Release       # SPT 5.0.0 → dist\5.
 | DamageTakenPatch | `EFT.HealthSystem.ActiveHealthController.ApplyDamage(EBodyPart, float, DamageInfo)` Prefix | 过滤 `__instance.Player == MainPlayer` 与伤害类型：Explosion、Blunt、Sniper、Bullet、Melee、Landmine、GrenadeFragment、ThermobaricExplosion（5.0 的 `Player.ReceiveDamage` 已无调用点，改用此入口） |
 | ShotFiredNearPatch | `WeaponSoundPlayer.FireBullet(Ammo, Vector3 shotPosition, Vector3 shotDirection, bool multiShot = false)` Prefix | 近距枪声触发 |
 | GrenadePatch | `Grenade.Explosion` 静态重载（按 `IsStatic` 选取） | 手雷爆炸触发（仍有同名无参实例重载，按名查找会选错） |
-| OnGameWorldStartPatch | `GameWorld.OnGameStarted()` Postfix | `Plugin.InRaid = true`（仅 raid 路径调用）；并调用 `RaidEndMusicPatch.OnNewRaidStarted()` 清除上一局残留的待启动限制 |
+| OnGameWorldStartPatch | `GameWorld.OnGameStarted()` Postfix | 仅 raid 世界：`Plugin.InRaid = true`；并调用 `RaidEndMusicPatch.OnNewRaidStarted()` 清除上一局残留的待启动限制。商人拜访/对话场景的 `NarrateGameWorld` 也会进入此方法但不算 raid（其世界销毁不经过 `GameWorld.Dispose`），直接返回不改 `InRaid` |
 | OnGameWorldDisposePatch | `GameWorld.Dispose()` Prefix | `Plugin.InRaid = false`（raid 世界销毁，不用于藏身处退出） |
 | HideoutStartPatch | `HideoutGameLoader.OnHideoutStart()` Postfix | `Plugin.HideoutShown = true`（首次加载藏身处） |
 | HideoutScreenShownPatch | `HideoutEntrance.ShowHideoutScreen(...)` Postfix | `Plugin.HideoutShown = true`（含缓存世界的快速重进） |
@@ -148,7 +148,7 @@ dotnet build FavoriteMusicPlayer.csproj -c Release       # SPT 5.0.0 → dist\5.
 ## 藏身处音乐机制
 
 游戏侧事实（5.0 反编译 + 二进制核验，改动前必读）：
-- **`GameWorld.OnGameStarted()` 在藏身处仍从不被调用**（仅 raid 路径）→ `Plugin.InRaid` 在藏身处恒为 false。藏身处分支必须放在 `!InRaid` 分支之前；`GameWorld.Dispose()` 也不用于正常藏身处退出
+- **`GameWorld.OnGameStarted()` 在藏身处仍从不被调用**（仅 raid 与商人拜访/对话的 `NarrateGameWorld` 路径，后者已被 `OnGameWorldStartPatch` 排除）→ `Plugin.InRaid` 在藏身处恒为 false。藏身处分支必须放在 `!InRaid` 分支之前；`GameWorld.Dispose()` 也不用于正常藏身处退出
 - **正常退出藏身处仍不卸载/缓存世界**：`HideoutController.HideHideout`（内联 `HideoutGameLoader.DeInit`）只隐藏界面/清相机，不销毁 `HideoutGame` / `GameWorld`；`LocationId == "hideout"` 在回到主菜单后仍为 true，不能单独作为进出信号。只有 `HideoutController.UnloadHideout`（登出/重连/进 raid/档案重载）才完整卸载并释放单例
 - **`GUISounds.HideoutSoundActive` 在 5.0 已不存在**（无替代属性）
 - **5.0 进出检测公式**（`MusicPlayerBehaviour.Update()`）：

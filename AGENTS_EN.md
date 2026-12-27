@@ -111,7 +111,7 @@ dotnet build FavoriteMusicPlayer.csproj -c Release       # SPT 5.0.0 → dist\5.
 | DamageTakenPatch | `EFT.HealthSystem.ActiveHealthController.ApplyDamage(EBodyPart, float, DamageInfo)` prefix | Filters `__instance.Player == MainPlayer` and damage types Explosion, Blunt, Sniper, Bullet, Melee, Landmine, GrenadeFragment, ThermobaricExplosion (5.0 `Player.ReceiveDamage` has no call sites, hence this entry point) |
 | ShotFiredNearPatch | `WeaponSoundPlayer.FireBullet(Ammo, Vector3 shotPosition, Vector3 shotDirection, bool multiShot = false)` prefix | Nearby gunshot trigger |
 | GrenadePatch | static `Grenade.Explosion` overload (selected by `IsStatic`) | Grenade explosion trigger (a same-named parameterless instance overload still exists, so by-name lookup picks the wrong one) |
-| OnGameWorldStartPatch | `GameWorld.OnGameStarted()` postfix | `Plugin.InRaid = true` (raid paths only); also calls `RaidEndMusicPatch.OnNewRaidStarted()` to clear a pending limit left over from the previous raid |
+| OnGameWorldStartPatch | `GameWorld.OnGameStarted()` postfix | Raid worlds only: `Plugin.InRaid = true`; also calls `RaidEndMusicPatch.OnNewRaidStarted()` to clear a pending limit left over from the previous raid. The trader Visit/dialog scene's `NarrateGameWorld` also enters this method but is not a raid (its world is destroyed without `GameWorld.Dispose`), so it returns early without touching `InRaid` |
 | OnGameWorldDisposePatch | `GameWorld.Dispose()` prefix | `Plugin.InRaid = false` (raid world teardown; not used for normal hideout exit) |
 | HideoutStartPatch | `HideoutGameLoader.OnHideoutStart()` postfix | `Plugin.HideoutShown = true` (first hideout load) |
 | HideoutScreenShownPatch | `HideoutEntrance.ShowHideoutScreen(...)` postfix | `Plugin.HideoutShown = true` (includes cached-world fast re-entry) |
@@ -148,7 +148,7 @@ Removed in 5.0: `PlaySoundDuckPatch` (`GUISounds.PlaySound` has no runtime call 
 ## Hideout Music Mechanism
 
 Game-side facts (verified against 5.0 decompiled/GameAssembly — read before touching this):
-- **`GameWorld.OnGameStarted()` is NEVER called on the hideout path** (raid paths only) → **`Plugin.InRaid` is always false in the hideout**. The hideout branch in `Update()` must come BEFORE the `!InRaid` branch; `GameWorld.Dispose()` is not used for normal hideout exit either
+- **`GameWorld.OnGameStarted()` is NEVER called on the hideout path** (only the raid path and the trader Visit/dialog `NarrateGameWorld` path, the latter excluded by `OnGameWorldStartPatch`) → **`Plugin.InRaid` is always false in the hideout**. The hideout branch in `Update()` must come BEFORE the `!InRaid` branch; `GameWorld.Dispose()` is not used for normal hideout exit either
 - **Normal hideout exit still never unloads the cached world**: `HideoutController.HideHideout` (inlines `HideoutGameLoader.DeInit`) only hides the UI/destroys the camera and does not destroy `HideoutGame` / `GameWorld`; `LocationId == "hideout"` stays true after returning to the main menu and cannot serve as the in/out signal alone. Only `HideoutController.UnloadHideout` (logout / reconnect / raid start / profile reload) fully tears down and releases the singletons
 - **`GUISounds.HideoutSoundActive` does not exist in 5.0** (no replacement property)
 - **The 5.0 detection formula** (`MusicPlayerBehaviour.Update()`):
